@@ -227,9 +227,22 @@ const TEXT_FILE_EXTENSIONS = new Set([
   'sql', 'yaml', 'yml', 'toml', 'ini', 'conf', 'log', 'sh', 'bash',
   'bat', 'ps1', 'env', 'svg', 'properties', 'gitignore',
 ]);
+const IMAGE_FILE_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'ico',
+]);
+const AUDIO_FILE_EXTENSIONS = new Set([
+  'mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus',
+]);
+const VIDEO_FILE_EXTENSIONS = new Set([
+  'mp4', 'm4v', 'webm', 'ogv', 'mov',
+]);
 
-function isPreviewableTextFile(file) {
+function getFilePreviewType(file) {
+  if (!file) return null;
+
   const mimeType = (file.type || '').toLowerCase();
+  const extension = file.name.split('.').pop()?.toLowerCase();
+
   const textMimeTypes = new Set([
     'application/json',
     'application/ld+json',
@@ -243,12 +256,35 @@ function isPreviewableTextFile(file) {
     'image/svg+xml',
   ]);
 
-  if (mimeType.startsWith('text/') || textMimeTypes.has(mimeType)) {
-    return true;
+  if (
+    mimeType.startsWith('text/')
+    || textMimeTypes.has(mimeType)
+    || TEXT_FILE_EXTENSIONS.has(extension)
+  ) {
+    return 'text';
   }
 
-  const extension = file.name.split('.').pop()?.toLowerCase();
-  return TEXT_FILE_EXTENSIONS.has(extension);
+  if (mimeType === 'application/pdf' || extension === 'pdf') {
+    return 'pdf';
+  }
+
+  if (mimeType.startsWith('image/') || IMAGE_FILE_EXTENSIONS.has(extension)) {
+    return 'image';
+  }
+
+  if (mimeType.startsWith('audio/') || AUDIO_FILE_EXTENSIONS.has(extension)) {
+    return 'audio';
+  }
+
+  if (mimeType.startsWith('video/') || VIDEO_FILE_EXTENSIONS.has(extension)) {
+    return 'video';
+  }
+
+  return null;
+}
+
+function isPreviewableFile(file) {
+  return Boolean(getFilePreviewType(file));
 }
 
 function App() {
@@ -275,6 +311,7 @@ function App() {
   const [renamingFile, setRenamingFile] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [previewFile, setPreviewFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState('');
   const [previewText, setPreviewText] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
@@ -477,13 +514,27 @@ function App() {
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
   const handlePreview = async (file) => {
-    if (!isPreviewableTextFile(file)) return;
+    const previewType = getFilePreviewType(file);
+    if (!previewType) return;
 
     setPreviewFile(file);
     setPreviewText('');
     setPreviewError('');
-    setPreviewLoading(true);
+    setPreviewLoading(previewType === 'text');
+
+    if (previewType !== 'text') {
+      setPreviewUrl(URL.createObjectURL(file.blob));
+      return;
+    }
+
+    setPreviewUrl('');
 
     try {
       const text = await file.blob.text();
@@ -493,6 +544,13 @@ function App() {
     } finally {
       setPreviewLoading(false);
     }
+  };
+
+  const closePreview = () => {
+    setPreviewFile(null);
+    setPreviewText('');
+    setPreviewError('');
+    setPreviewUrl('');
   };
 
   const openRenameDialog = (file) => {
@@ -664,8 +722,8 @@ function App() {
                   >
                     <ListItemButton
                       onClick={() => handlePreview(file)}
-                      disabled={!isPreviewableTextFile(file)}
-                      aria-label={isPreviewableTextFile(file) ? `Preview ${file.name}` : undefined}
+                      disabled={!isPreviewableFile(file)}
+                      aria-label={isPreviewableFile(file) ? `Preview ${file.name}` : undefined}
                       sx={{ flex: { xs: '0 0 auto', sm: '1 1 auto' }, width: { xs: '100%', sm: 'auto' }, minWidth: 0, px: { xs: 1, sm: 2 } }}
                     >
                       <ListItemIcon sx={{ minWidth: { xs: 40, sm: 56 } }}>
@@ -944,7 +1002,7 @@ function App() {
 
       <Dialog
         open={Boolean(previewFile)}
-        onClose={() => setPreviewFile(null)}
+        onClose={closePreview}
         fullScreen={isMobile}
         fullWidth
         maxWidth="md"
@@ -958,6 +1016,54 @@ function App() {
             </Box>
           ) : previewError ? (
             <Alert severity="error">{previewError}</Alert>
+          ) : getFilePreviewType(previewFile) === 'image' ? (
+            <Box
+              component="img"
+              src={previewUrl}
+              alt={previewFile?.name || 'Image preview'}
+              sx={{
+                display: 'block',
+                maxWidth: '100%',
+                maxHeight: { xs: 'calc(100vh - 150px)', sm: '70vh' },
+                mx: 'auto',
+                objectFit: 'contain',
+              }}
+            />
+          ) : getFilePreviewType(previewFile) === 'pdf' ? (
+            <Box
+              component="iframe"
+              src={previewUrl}
+              title="PDF preview"
+              sx={{
+                display: 'block',
+                width: '100%',
+                height: { xs: 'calc(100vh - 150px)', sm: '70vh' },
+                border: 0,
+              }}
+            />
+          ) : getFilePreviewType(previewFile) === 'audio' ? (
+            <Box sx={{ py: 2 }}>
+              <Box
+                component="audio"
+                src={previewUrl}
+                controls
+                sx={{ display: 'block', width: '100%' }}
+              />
+            </Box>
+          ) : getFilePreviewType(previewFile) === 'video' ? (
+            <Box
+              component="video"
+              src={previewUrl}
+              controls
+              playsInline
+              sx={{
+                display: 'block',
+                width: '100%',
+                maxHeight: { xs: 'calc(100vh - 150px)', sm: '70vh' },
+                mx: 'auto',
+                bgcolor: 'black',
+              }}
+            />
           ) : (
             <Box
               component="pre"
@@ -974,7 +1080,7 @@ function App() {
           )}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setPreviewFile(null)}>Close</Button>
+          <Button onClick={closePreview}>Close</Button>
         </DialogActions>
       </Dialog>
 
