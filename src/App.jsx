@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   AppBar,
@@ -13,20 +13,20 @@ import {
   DialogTitle,
   Divider,
   IconButton,
-  Paper,
+  List,
+  ListItem,
+  ListItemIcon,
+  ListItemText,
   Snackbar,
   Stack,
   Toolbar,
   Tooltip,
   Typography,
 } from '@mui/material';
-import AddRoundedIcon from '@mui/icons-material/AddRounded';
-import CloudOffOutlinedIcon from '@mui/icons-material/CloudOffOutlined';
-import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
-import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
-import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
+import AddIcon from '@mui/icons-material/Add';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import DownloadIcon from '@mui/icons-material/Download';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
-import StorageRoundedIcon from '@mui/icons-material/StorageRounded';
 
 const DATABASE_NAME = 'mui-file-storage';
 const STORE_NAME = 'files';
@@ -157,12 +157,8 @@ function App() {
   const [saving, setSaving] = useState(false);
   const [storageError, setStorageError] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' });
-
-  const totalSize = useMemo(
-    () => files.reduce((total, file) => total + (file.size || 0), 0),
-    [files],
-  );
 
   useEffect(() => {
     let active = true;
@@ -208,7 +204,7 @@ function App() {
     try {
       await saveFiles(records);
       setFiles((current) => [...records, ...current].sort((a, b) => b.addedAt - a.addedAt));
-      showMessage(selected.length === 1 ? 'File added successfully' : `${selected.length} files added successfully`);
+      showMessage(selected.length === 1 ? 'File added' : `${selected.length} files added`);
     } catch (error) {
       showMessage(
         error.message || 'Could not save the selected files. Your browser may be out of storage space.',
@@ -222,13 +218,16 @@ function App() {
   const handleDelete = async () => {
     if (!selectedFile) return;
 
+    setDeleting(true);
     try {
       await removeSavedFile(selectedFile.id);
       setFiles((current) => current.filter((file) => file.id !== selectedFile.id));
-      showMessage('File deleted');
       setSelectedFile(null);
+      showMessage('File deleted');
     } catch (error) {
       showMessage(error.message || 'Could not delete this file.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -247,43 +246,18 @@ function App() {
     }
   };
 
-  const openFilePicker = () => inputRef.current?.click();
-
   return (
-    <Box className="app-shell">
-      <AppBar position="static" color="inherit" elevation={0} className="top-bar">
-        <Toolbar className="top-toolbar">
-          <Stack direction="row" spacing={1.5} alignItems="center">
-            <Box className="brand-icon">
-              <StorageRoundedIcon />
-            </Box>
-            <Typography variant="h6" component="div" fontWeight={700}>
-              MUI File Storage
-            </Typography>
-          </Stack>
-          <Typography variant="body2" color="text.secondary" className="top-caption">
-            Private to this browser
+    <Box sx={{ minHeight: '100vh' }}>
+      <AppBar position="static" color="default" elevation={0}>
+        <Toolbar>
+          <Typography variant="h6" component="div" sx={{ flexGrow: 1 }}>
+            File storage
           </Typography>
-        </Toolbar>
-      </AppBar>
-
-      <Container maxWidth="md" className="main-content">
-        <Box className="page-heading">
-          <Box>
-            <Typography variant="h4" component="h1" fontWeight={700} letterSpacing="-0.7px">
-              Your files
-            </Typography>
-            <Typography color="text.secondary" sx={{ mt: 0.75 }}>
-              A simple place to keep files on this device.
-            </Typography>
-          </Box>
           <Button
             variant="contained"
-            size="large"
-            startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <AddRoundedIcon />}
-            onClick={openFilePicker}
+            startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <AddIcon />}
+            onClick={() => inputRef.current?.click()}
             disabled={saving || loading || Boolean(storageError)}
-            className="add-button"
           >
             Add files
           </Button>
@@ -295,138 +269,96 @@ function App() {
             onChange={handleFileSelection}
             aria-label="Choose files to add"
           />
-        </Box>
+        </Toolbar>
+      </AppBar>
 
-        <Paper variant="outlined" className="summary-card">
-          <Stack direction="row" spacing={1.5} alignItems="center">
-            <Box className="summary-icon">
-              <FolderOpenOutlinedIcon />
-            </Box>
-            <Box>
-              <Typography variant="body2" color="text.secondary">Files stored</Typography>
-              <Typography variant="h6" fontWeight={700} lineHeight={1.35}>
-                {files.length} {files.length === 1 ? 'file' : 'files'}
-              </Typography>
-            </Box>
-          </Stack>
-          <Divider orientation="vertical" flexItem />
-          <Box>
-            <Typography variant="body2" color="text.secondary">Total size</Typography>
-            <Typography variant="h6" fontWeight={700} lineHeight={1.35}>
-              {formatBytes(totalSize)}
-            </Typography>
-          </Box>
-        </Paper>
+      <Container component="main" maxWidth="md" sx={{ py: 4 }}>
+        <Typography variant="h5" component="h1">
+          Files
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 3 }}>
+          Files are stored in this browser.
+        </Typography>
 
         {storageError ? (
-          <Alert severity="error" icon={<CloudOffOutlinedIcon />} sx={{ mt: 3 }}>
-            {storageError} Try opening this site in a browser window where local site data is allowed.
-          </Alert>
-        ) : (
-          <Box sx={{ mt: 4 }}>
-            <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
-              <Typography variant="h6" fontWeight={700}>All files</Typography>
-              <Typography variant="body2" color="text.secondary">
-                {files.length} {files.length === 1 ? 'item' : 'items'}
-              </Typography>
-            </Stack>
-
-            {loading ? (
-              <Paper variant="outlined" className="empty-card">
-                <CircularProgress size={28} />
-              </Paper>
-            ) : files.length === 0 ? (
-              <Paper variant="outlined" className="empty-card">
-                <Box className="empty-icon">
-                  <FolderOpenOutlinedIcon />
-                </Box>
-                <Typography variant="h6" fontWeight={700}>No files yet</Typography>
-                <Typography color="text.secondary" sx={{ mt: 0.75, maxWidth: 360 }}>
-                  Add a file from your device and it will appear here.
-                </Typography>
-                <Button
-                  variant="outlined"
-                  startIcon={<AddRoundedIcon />}
-                  onClick={openFilePicker}
-                  disabled={saving}
-                  sx={{ mt: 2.5 }}
-                >
-                  Choose files
-                </Button>
-              </Paper>
-            ) : (
-              <Paper variant="outlined" className="file-list">
-                {files.map((file, index) => (
-                  <React.Fragment key={file.id}>
-                    <Box className="file-row">
-                      <Box className="file-icon">
-                        <InsertDriveFileOutlinedIcon />
-                      </Box>
-                      <Box className="file-details">
-                        <Tooltip title={file.name} placement="top-start">
-                          <Typography variant="body1" fontWeight={500} noWrap>
-                            {file.name}
-                          </Typography>
-                        </Tooltip>
-                        <Typography variant="body2" color="text.secondary" noWrap>
-                          {fileType(file.name, file.type)} <span className="metadata-dot">·</span> {formatBytes(file.size)} <span className="metadata-dot">·</span> {formatDate(file.addedAt)}
-                        </Typography>
-                      </Box>
-                      <Stack direction="row" spacing={0.5} alignItems="center">
-                        <Tooltip title="Download">
-                          <IconButton
-                            aria-label={`Download ${file.name}`}
-                            onClick={() => handleDownload(file)}
-                            color="primary"
-                          >
-                            <DownloadRoundedIcon />
-                          </IconButton>
-                        </Tooltip>
-                        <Tooltip title="Delete">
-                          <IconButton
-                            aria-label={`Delete ${file.name}`}
-                            onClick={() => setSelectedFile(file)}
-                            color="default"
-                          >
-                            <DeleteOutlineRoundedIcon />
-                          </IconButton>
-                        </Tooltip>
-                      </Stack>
-                    </Box>
-                    {index < files.length - 1 && <Divider />}
-                  </React.Fragment>
-                ))}
-              </Paper>
-            )}
+          <Alert severity="error">{storageError}</Alert>
+        ) : loading ? (
+          <Box sx={{ display: 'flex', justifyContent: 'center', py: 5 }}>
+            <CircularProgress />
           </Box>
+        ) : files.length === 0 ? (
+          <Typography color="text.secondary">No files yet.</Typography>
+        ) : (
+          <List disablePadding>
+            {files.map((file, index) => (
+              <React.Fragment key={file.id}>
+                <ListItem
+                  secondaryAction={
+                    <Stack direction="row" spacing={1}>
+                      <Tooltip title="Download">
+                        <IconButton
+                          edge="end"
+                          aria-label={`Download ${file.name}`}
+                          onClick={() => handleDownload(file)}
+                        >
+                          <DownloadIcon />
+                        </IconButton>
+                      </Tooltip>
+                      <Tooltip title="Delete">
+                        <IconButton
+                          edge="end"
+                          aria-label={`Delete ${file.name}`}
+                          onClick={() => setSelectedFile(file)}
+                        >
+                          <DeleteOutlineIcon />
+                        </IconButton>
+                      </Tooltip>
+                    </Stack>
+                  }
+                >
+                  <ListItemIcon>
+                    <InsertDriveFileOutlinedIcon />
+                  </ListItemIcon>
+                  <ListItemText
+                    primary={file.name}
+                    secondary={`${fileType(file.name, file.type)} · ${formatBytes(file.size)} · ${formatDate(file.addedAt)}`}
+                    slotProps={{
+                      primary: { noWrap: true },
+                      secondary: { noWrap: true },
+                    }}
+                  />
+                </ListItem>
+                {index < files.length - 1 && <Divider component="li" />}
+              </React.Fragment>
+            ))}
+          </List>
         )}
-
-        <Typography variant="body2" color="text.secondary" className="storage-note">
-          <StorageRoundedIcon fontSize="small" />
-          Files stay in this browser on this device. They are not uploaded to a server.
-        </Typography>
       </Container>
 
       <Dialog
         open={Boolean(selectedFile)}
-        onClose={() => setSelectedFile(null)}
+        onClose={() => !deleting && setSelectedFile(null)}
         aria-labelledby="delete-dialog-title"
       >
         <DialogTitle id="delete-dialog-title">Delete file?</DialogTitle>
         <DialogContent>
           <DialogContentText>
-            Are you sure you want to delete <strong>{selectedFile?.name}</strong>? This cannot be undone.
+            Delete <strong>{selectedFile?.name}</strong>? This cannot be undone.
           </DialogContentText>
         </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button onClick={() => setSelectedFile(null)} color="inherit">Cancel</Button>
-          <Button onClick={handleDelete} color="error" variant="contained">Delete</Button>
+        <DialogActions>
+          <Button onClick={() => setSelectedFile(null)} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button onClick={handleDelete} color="error" disabled={deleting}>
+            {deleting ? 'Deleting…' : 'Delete'}
+          </Button>
         </DialogActions>
       </Dialog>
 
       <Snackbar
         open={snackbar.open}
-        autoHideDuration={3500}
+        autoHideDuration={3000}
         onClose={() => setSnackbar((current) => ({ ...current, open: false }))}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
       >
@@ -434,7 +366,6 @@ function App() {
           onClose={() => setSnackbar((current) => ({ ...current, open: false }))}
           severity={snackbar.severity}
           variant="filled"
-          sx={{ width: '100%' }}
         >
           {snackbar.message}
         </Alert>
