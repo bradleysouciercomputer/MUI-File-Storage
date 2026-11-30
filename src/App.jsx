@@ -267,6 +267,10 @@ function App() {
   const [saving, setSaving] = useState(false);
   const [storageError, setStorageError] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
+  const [fileToRename, setFileToRename] = useState(null);
+  const [fileRenameValue, setFileRenameValue] = useState('');
+  const [fileRenameError, setFileRenameError] = useState('');
+  const [renamingFile, setRenamingFile] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [previewFile, setPreviewFile] = useState(null);
   const [previewText, setPreviewText] = useState('');
@@ -489,6 +493,46 @@ function App() {
     }
   };
 
+  const openRenameDialog = (file) => {
+    setFileToRename(file);
+    setFileRenameValue(file.name);
+    setFileRenameError('');
+  };
+
+  const handleRenameFile = async () => {
+    if (!fileToRename) return;
+
+    const name = fileRenameValue.trim();
+    if (!name) {
+      setFileRenameError('Enter a file name.');
+      return;
+    }
+    if (/[\\/\\\\]/.test(name) || /[\\u0000-\\u001f]/.test(name)) {
+      setFileRenameError('File names cannot contain slashes or control characters.');
+      return;
+    }
+
+    if (name === fileToRename.name) {
+      setFileToRename(null);
+      return;
+    }
+
+    setRenamingFile(true);
+    try {
+      const renamedFile = { ...fileToRename, name };
+      await saveFiles([renamedFile]);
+      setFiles((current) => current.map((file) => (
+        file.id === renamedFile.id ? renamedFile : file
+      )));
+      setFileToRename(null);
+      showMessage('File renamed');
+    } catch (error) {
+      showMessage(error.message || 'Could not rename this file.', 'error');
+    } finally {
+      setRenamingFile(false);
+    }
+  };
+
   const handleDelete = async () => {
     if (!selectedFile) return;
 
@@ -582,6 +626,15 @@ function App() {
                   disablePadding
                   secondaryAction={
                     <Stack direction="row" spacing={1}>
+                      <Tooltip title="Rename">
+                        <IconButton
+                          edge="end"
+                          aria-label={`Rename ${file.name}`}
+                          onClick={() => openRenameDialog(file)}
+                        >
+                          <EditIcon />
+                        </IconButton>
+                      </Tooltip>
                       <Tooltip title="Download">
                         <IconButton
                           edge="end"
@@ -788,6 +841,43 @@ function App() {
             disabled={deletingProfile}
           >
             {deletingProfile ? 'Deleting…' : 'Delete account'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(fileToRename)}
+        onClose={() => !renamingFile && setFileToRename(null)}
+        aria-labelledby="rename-file-dialog-title"
+        fullWidth
+        maxWidth="xs"
+      >
+        <DialogTitle id="rename-file-dialog-title">Rename file</DialogTitle>
+        <DialogContent>
+          <TextField
+            autoFocus
+            fullWidth
+            margin="dense"
+            label="File name"
+            value={fileRenameValue}
+            onChange={(event) => {
+              setFileRenameValue(event.target.value);
+              setFileRenameError('');
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') handleRenameFile();
+            }}
+            error={Boolean(fileRenameError)}
+            helperText={fileRenameError || 'The file extension is part of the name.'}
+            disabled={renamingFile}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setFileToRename(null)} disabled={renamingFile}>
+            Cancel
+          </Button>
+          <Button onClick={handleRenameFile} variant="contained" disabled={renamingFile}>
+            {renamingFile ? 'Saving…' : 'Save'}
           </Button>
         </DialogActions>
       </Dialog>
