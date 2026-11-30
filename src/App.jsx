@@ -24,6 +24,7 @@ import {
   Toolbar,
   Tooltip,
   Typography,
+  useMediaQuery,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
@@ -252,6 +253,7 @@ function isPreviewableTextFile(file) {
 
 function App() {
   const inputRef = useRef(null);
+  const isMobile = useMediaQuery('(max-width:600px)');
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [profiles, setProfiles] = useState([DEFAULT_PROFILE]);
@@ -571,27 +573,50 @@ function App() {
   return (
     <Box sx={{ minHeight: '100vh' }}>
       <AppBar position="static" color="default" elevation={0}>
-        <Toolbar>
-          <Typography variant="h6" component="div" sx={{ flexGrow: 1 }}>
+        <Toolbar
+          sx={{
+            px: { xs: 1.5, sm: 2 },
+            gap: { xs: 0.5, sm: 1 },
+            minHeight: { xs: 56, sm: 64 },
+          }}
+        >
+          <Typography
+            variant="h6"
+            component="div"
+            noWrap
+            sx={{ flexGrow: 1, minWidth: 0, fontSize: { xs: '1.1rem', sm: '1.25rem' } }}
+          >
             File storage
           </Typography>
           <Button
             color="inherit"
+            size={isMobile ? 'small' : 'medium'}
             startIcon={<AccountCircleIcon />}
             onClick={() => {
               setAddingProfile(false);
               setProfileNameError('');
               setProfileDialogOpen(true);
             }}
-            sx={{ mr: 1 }}
+            aria-label={`Switch account, current account: ${activeProfile.name}`}
+            sx={{
+              mr: { xs: 0, sm: 1 },
+              minWidth: 0,
+              maxWidth: { xs: 112, sm: 200 },
+              px: { xs: 0.75, sm: 1.5 },
+              '& .MuiButton-startIcon': { mr: { xs: 0.5, sm: 1 } },
+            }}
           >
-            {activeProfile.name}
+            <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {activeProfile.name}
+            </Box>
           </Button>
           <Button
             variant="contained"
+            size={isMobile ? 'small' : 'medium'}
             startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <AddIcon />}
             onClick={() => inputRef.current?.click()}
             disabled={saving || loading || Boolean(storageError)}
+            sx={{ flexShrink: 0, px: { xs: 1.25, sm: 2 } }}
           >
             Add files
           </Button>
@@ -606,7 +631,7 @@ function App() {
         </Toolbar>
       </AppBar>
 
-      <Container component="main" maxWidth="md" sx={{ py: 4 }}>
+      <Container component="main" maxWidth="md" sx={{ py: { xs: 2.5, sm: 4 }, px: { xs: 2, sm: 3 } }}>
         <Typography variant="h5" component="h1">
           Files
         </Typography>
@@ -626,13 +651,49 @@ function App() {
           <List disablePadding>
             {files.map((file, index) => (
               <React.Fragment key={file.id}>
-                <ListItem
-                  disablePadding
-                  secondaryAction={
-                    <Stack direction="row" spacing={1}>
+                <ListItem disablePadding sx={{ display: 'block' }}>
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      flexDirection: { xs: 'column', sm: 'row' },
+                      alignItems: { xs: 'stretch', sm: 'center' },
+                      gap: { xs: 0.25, sm: 1 },
+                      px: { xs: 0.5, sm: 0 },
+                      py: { xs: 0.75, sm: 0.25 },
+                    }}
+                  >
+                    <ListItemButton
+                      onClick={() => handlePreview(file)}
+                      disabled={!isPreviewableTextFile(file)}
+                      aria-label={isPreviewableTextFile(file) ? `Preview ${file.name}` : undefined}
+                      sx={{ flex: 1, minWidth: 0, px: { xs: 1, sm: 2 } }}
+                    >
+                      <ListItemIcon sx={{ minWidth: { xs: 40, sm: 56 } }}>
+                        <InsertDriveFileOutlinedIcon />
+                      </ListItemIcon>
+                      <ListItemText
+                        sx={{ minWidth: 0 }}
+                        primary={file.name}
+                        secondary={`${fileType(file.name, file.type)} · ${formatBytes(file.size)} · ${formatDate(file.addedAt)}`}
+                        slotProps={{
+                          primary: { noWrap: true },
+                          secondary: { sx: { overflowWrap: 'anywhere' } },
+                        }}
+                      />
+                    </ListItemButton>
+                    <Stack
+                      direction="row"
+                      spacing={0.5}
+                      justifyContent="flex-end"
+                      sx={{
+                        flexShrink: 0,
+                        alignSelf: { xs: 'flex-end', sm: 'center' },
+                        pr: { xs: 1, sm: 2 },
+                        pl: { xs: 1, sm: 0 },
+                      }}
+                    >
                       <Tooltip title="Rename">
                         <IconButton
-                          edge="end"
                           aria-label={`Rename ${file.name}`}
                           onClick={() => openRenameDialog(file)}
                         >
@@ -641,7 +702,6 @@ function App() {
                       </Tooltip>
                       <Tooltip title="Download">
                         <IconButton
-                          edge="end"
                           aria-label={`Download ${file.name}`}
                           onClick={() => handleDownload(file)}
                         >
@@ -650,7 +710,6 @@ function App() {
                       </Tooltip>
                       <Tooltip title="Delete">
                         <IconButton
-                          edge="end"
                           aria-label={`Delete ${file.name}`}
                           onClick={() => setSelectedFile(file)}
                         >
@@ -658,25 +717,7 @@ function App() {
                         </IconButton>
                       </Tooltip>
                     </Stack>
-                  }
-                >
-                  <ListItemButton
-                    onClick={() => handlePreview(file)}
-                    disabled={!isPreviewableTextFile(file)}
-                    aria-label={isPreviewableTextFile(file) ? `Preview ${file.name}` : undefined}
-                  >
-                    <ListItemIcon>
-                      <InsertDriveFileOutlinedIcon />
-                    </ListItemIcon>
-                    <ListItemText
-                      primary={file.name}
-                      secondary={`${fileType(file.name, file.type)} · ${formatBytes(file.size)} · ${formatDate(file.addedAt)}`}
-                      slotProps={{
-                        primary: { noWrap: true },
-                        secondary: { noWrap: true },
-                      }}
-                    />
-                  </ListItemButton>
+                  </Box>
                 </ListItem>
                 {index < files.length - 1 && <Divider component="li" />}
               </React.Fragment>
@@ -729,18 +770,26 @@ function App() {
             <>
               <List disablePadding>
                 {profiles.map((profile) => (
-                  <ListItem
-                    key={profile.id}
-                    disablePadding
-                    secondaryAction={profile.id === DEFAULT_PROFILE.id ? null : (
-                      <Stack direction="row" spacing={0}>
+                  <ListItem key={profile.id} disablePadding sx={{ display: 'flex', minWidth: 0 }}>
+                    <ListItemButton
+                      selected={profile.id === activeProfile.id}
+                      onClick={() => handleSwitchProfile(profile)}
+                      sx={{ flex: 1, minWidth: 0 }}
+                    >
+                      <ListItemText
+                        sx={{ minWidth: 0 }}
+                        primary={profile.name}
+                        secondary={profile.id === activeProfile.id ? 'Current account' : undefined}
+                        slotProps={{ primary: { noWrap: true } }}
+                      />
+                    </ListItemButton>
+                    {profile.id !== DEFAULT_PROFILE.id && (
+                      <Stack direction="row" spacing={0} sx={{ flexShrink: 0, pr: 1 }}>
                         <Tooltip title="Rename account">
                           <IconButton
-                            edge="end"
                             size="small"
                             aria-label={`Rename ${profile.name}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
+                            onClick={() => {
                               setAddingProfile(false);
                               setEditingProfile(profile);
                               setNewProfileName(profile.name);
@@ -752,30 +801,16 @@ function App() {
                         </Tooltip>
                         <Tooltip title="Delete account">
                           <IconButton
-                            edge="end"
                             size="small"
                             color="error"
                             aria-label={`Delete ${profile.name}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setProfileToDelete(profile);
-                            }}
+                            onClick={() => setProfileToDelete(profile)}
                           >
                             <DeleteIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
                       </Stack>
                     )}
-                  >
-                    <ListItemButton
-                      selected={profile.id === activeProfile.id}
-                      onClick={() => handleSwitchProfile(profile)}
-                    >
-                      <ListItemText
-                        primary={profile.name}
-                        secondary={profile.id === activeProfile.id ? 'Current account' : undefined}
-                      />
-                    </ListItemButton>
                   </ListItem>
                 ))}
               </List>
@@ -910,6 +945,7 @@ function App() {
       <Dialog
         open={Boolean(previewFile)}
         onClose={() => setPreviewFile(null)}
+        fullScreen={isMobile}
         fullWidth
         maxWidth="md"
         aria-labelledby="preview-dialog-title"
