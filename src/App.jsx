@@ -28,6 +28,7 @@ import {
 import AddIcon from '@mui/icons-material/Add';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
 import DeleteIcon from '@mui/icons-material/Delete';
+import EditIcon from '@mui/icons-material/Edit';
 import DownloadIcon from '@mui/icons-material/Download';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 
@@ -157,6 +158,38 @@ async function removeSavedFile(id) {
   });
 }
 
+async function removeProfileFiles(profileId) {
+  const database = await openDatabase();
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(STORE_NAME, 'readwrite');
+    const request = transaction.objectStore(STORE_NAME).openCursor();
+
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+
+      if (cursor.value.profileId === profileId) {
+        cursor.delete();
+      }
+      cursor.continue();
+    };
+
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error || new Error('Could not delete the account files.'));
+    };
+    transaction.onabort = () => {
+      database.close();
+      reject(transaction.error || new Error('Account deletion was cancelled.'));
+    };
+  });
+}
+
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
 
@@ -226,8 +259,11 @@ function App() {
   const [profilesReady, setProfilesReady] = useState(false);
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
   const [addingProfile, setAddingProfile] = useState(false);
+  const [editingProfile, setEditingProfile] = useState(null);
   const [newProfileName, setNewProfileName] = useState('');
   const [profileNameError, setProfileNameError] = useState('');
+  const [profileToDelete, setProfileToDelete] = useState(null);
+  const [deletingProfile, setDeletingProfile] = useState(false);
   const [saving, setSaving] = useState(false);
   const [storageError, setStorageError] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
@@ -283,6 +319,7 @@ function App() {
     setActiveProfile(profile);
     setProfileDialogOpen(false);
     setAddingProfile(false);
+    setEditingProfile(null);
   };
 
   const handleCreateProfile = () => {
@@ -318,8 +355,87 @@ function App() {
     setNewProfileName('');
     setProfileNameError('');
     setAddingProfile(false);
+    setEditingProfile(null);
     setProfileDialogOpen(false);
     showMessage(`Switched to ${profile.name}`);
+  };
+
+  const handleRenameProfile = () => {
+    if (!editingProfile) return;
+
+    const name = newProfileName.trim();
+    if (!name) {
+      setProfileNameError('Enter a name for this account.');
+      return;
+    }
+
+    if (profiles.some(
+      (profile) => profile.id !== editingProfile.id
+        && profile.name.toLowerCase() === name.toLowerCase(),
+    )) {
+      setProfileNameError('An account with this name already exists.');
+      return;
+    }
+
+    const nextProfiles = profiles.map((profile) => (
+      profile.id === editingProfile.id ? { ...profile, name } : profile
+    ));
+    const renamedProfile = nextProfiles.find((profile) => profile.id === editingProfile.id);
+
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfiles));
+    } catch {
+      showMessage('Could not save the account name in this browser.', 'error');
+      return;
+    }
+
+    setProfiles(nextProfiles);
+    if (activeProfile.id === editingProfile.id) {
+      setActiveProfile(renamedProfile);
+    }
+    setEditingProfile(null);
+    setNewProfileName('');
+    setProfileNameError('');
+    showMessage('Account renamed');
+  };
+
+  const handleDeleteProfile = async () => {
+    if (!profileToDelete || profileToDelete.id === DEFAULT_PROFILE.id) return;
+
+    const profile = profileToDelete;
+    const nextProfiles = profiles.filter((item) => item.id !== profile.id);
+    const isActiveProfile = activeProfile.id === profile.id;
+
+    setDeletingProfile(true);
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfiles));
+      if (isActiveProfile) {
+        localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, DEFAULT_PROFILE.id);
+      }
+
+      await removeProfileFiles(profile.id);
+
+      setProfiles(nextProfiles);
+      if (isActiveProfile) {
+        setActiveProfile(DEFAULT_PROFILE);
+      }
+      setProfileToDelete(null);
+      setEditingProfile(null);
+      setAddingProfile(false);
+      showMessage(`${profile.name} deleted`);
+    } catch (error) {
+      try {
+        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profiles));
+        if (isActiveProfile) {
+          localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, profile.id);
+        }
+      } catch {
+        // Keep the original error message; browser storage may be unavailable.
+      }
+      showMessage(error.message || 'Could not delete this account.', 'error');
+    } finally {
+      setDeletingProfile(false);
+    }
   };
 
   const handleFileSelection = async (event) => {
@@ -517,6 +633,7 @@ function App() {
         onClose={() => {
           setProfileDialogOpen(false);
           setAddingProfile(false);
+          setEditingProfile(null);
           setProfileNameError('');
         }}
         aria-labelledby="profile-dialog-title"
@@ -524,10 +641,10 @@ function App() {
         maxWidth="xs"
       >
         <DialogTitle id="profile-dialog-title">
-          {addingProfile ? 'Add account' : 'Switch account'}
+          {addingProfile ? 'Add account' : editingProfile ? 'Rename account' : 'Switch account'}
         </DialogTitle>
         <DialogContent>
-          {addingProfile ? (
+          {addingProfile || editingProfile ? (
             <TextField
               autoFocus
               fullWidth
@@ -540,17 +657,59 @@ function App() {
                 setProfileNameError('');
               }}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') handleCreateProfile();
+                if (event.key === 'Enter') {
+                  if (editingProfile) handleRenameProfile();
+                  else handleCreateProfile();
+                }
               }}
               error={Boolean(profileNameError)}
-              helperText={profileNameError || 'This name identifies the local profile.'}
+              helperText={profileNameError || (editingProfile
+                ? 'Choose a new name for this profile.'
+                : 'This name identifies the local profile.')}
               inputProps={{ maxLength: 40 }}
             />
           ) : (
             <>
               <List disablePadding>
                 {profiles.map((profile) => (
-                  <ListItem key={profile.id} disablePadding>
+                  <ListItem
+                    key={profile.id}
+                    disablePadding
+                    secondaryAction={profile.id === DEFAULT_PROFILE.id ? null : (
+                      <Stack direction="row" spacing={0}>
+                        <Tooltip title="Rename account">
+                          <IconButton
+                            edge="end"
+                            size="small"
+                            aria-label={`Rename ${profile.name}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setAddingProfile(false);
+                              setEditingProfile(profile);
+                              setNewProfileName(profile.name);
+                              setProfileNameError('');
+                            }}
+                          >
+                            <EditIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                        <Tooltip title="Delete account">
+                          <IconButton
+                            edge="end"
+                            size="small"
+                            color="error"
+                            aria-label={`Delete ${profile.name}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setProfileToDelete(profile);
+                            }}
+                          >
+                            <DeleteIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      </Stack>
+                    )}
+                  >
                     <ListItemButton
                       selected={profile.id === activeProfile.id}
                       onClick={() => handleSwitchProfile(profile)}
@@ -571,17 +730,21 @@ function App() {
           )}
         </DialogContent>
         <DialogActions>
-          {addingProfile ? (
+          {addingProfile || editingProfile ? (
             <>
               <Button onClick={() => {
                 setAddingProfile(false);
+                setEditingProfile(null);
                 setNewProfileName('');
                 setProfileNameError('');
               }}>
                 Back
               </Button>
-              <Button onClick={handleCreateProfile} variant="contained">
-                Add account
+              <Button
+                onClick={editingProfile ? handleRenameProfile : handleCreateProfile}
+                variant="contained"
+              >
+                {editingProfile ? 'Save changes' : 'Add account'}
               </Button>
             </>
           ) : (
@@ -591,6 +754,7 @@ function App() {
                 onClick={() => {
                   setNewProfileName('');
                   setProfileNameError('');
+                  setEditingProfile(null);
                   setAddingProfile(true);
                 }}
               >
@@ -599,6 +763,32 @@ function App() {
               <Button onClick={() => setProfileDialogOpen(false)}>Close</Button>
             </>
           )}
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(profileToDelete)}
+        onClose={() => !deletingProfile && setProfileToDelete(null)}
+        aria-labelledby="delete-profile-dialog-title"
+      >
+        <DialogTitle id="delete-profile-dialog-title">Delete account?</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            Delete <strong>{profileToDelete?.name}</strong> and all files stored in this account?
+            This cannot be undone.
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setProfileToDelete(null)} disabled={deletingProfile}>
+            Cancel
+          </Button>
+          <Button
+            onClick={handleDeleteProfile}
+            color="error"
+            disabled={deletingProfile}
+          >
+            {deletingProfile ? 'Deleting…' : 'Delete account'}
+          </Button>
         </DialogActions>
       </Dialog>
 
