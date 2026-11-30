@@ -666,7 +666,7 @@ function App() {
                       onClick={() => handlePreview(file)}
                       disabled={!isPreviewableTextFile(file)}
                       aria-label={isPreviewableTextFile(file) ? `Preview ${file.name}` : undefined}
-                      sx={{ flex: 1, minWidth: 0, px: { xs: 1, sm: 2 } }}
+                      sx={{ flex: { xs: '0 0 auto', sm: '1 1 auto' }, width: { xs: '100%', sm: 'auto' }, minWidth: 0, px: { xs: 1, sm: 2 } }}
                     >
                       <ListItemIcon sx={{ minWidth: { xs: 40, sm: 56 } }}>
                         <InsertDriveFileOutlinedIcon />
