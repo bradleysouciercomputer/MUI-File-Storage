@@ -507,7 +507,11 @@ function App() {
       setFileRenameError('Enter a file name.');
       return;
     }
-    if (/[\\/\\\\]/.test(name) || /[\\u0000-\\u001f]/.test(name)) {
+    if (
+      name.includes('/') ||
+      name.includes('\\') ||
+      [...name].some((character) => character.charCodeAt(0) < 32)
+    ) {
       setFileRenameError('File names cannot contain slashes or control characters.');
       return;
     }
