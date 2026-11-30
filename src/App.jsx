@@ -20,17 +20,49 @@ import {
   ListItemText,
   Snackbar,
   Stack,
+  TextField,
   Toolbar,
   Tooltip,
   Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
+import AccountCircleIcon from '@mui/icons-material/AccountCircle';
 import DeleteIcon from '@mui/icons-material/Delete';
 import DownloadIcon from '@mui/icons-material/Download';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 
 const DATABASE_NAME = 'mui-file-storage';
 const STORE_NAME = 'files';
+const PROFILE_STORAGE_KEY = 'mui-file-storage-profiles';
+const ACTIVE_PROFILE_STORAGE_KEY = 'mui-file-storage-active-profile';
+const DEFAULT_PROFILE = { id: 'default', name: 'My files' };
+
+function loadProfileSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PROFILE_STORAGE_KEY) || '[]');
+    const profiles = Array.isArray(saved)
+      ? saved.filter((profile) =>
+          profile
+          && typeof profile.id === 'string'
+          && typeof profile.name === 'string'
+          && profile.id.length > 0
+          && profile.name.trim().length > 0,
+        )
+      : [];
+
+    const withDefault = [
+      DEFAULT_PROFILE,
+      ...profiles.filter((profile) => profile.id !== DEFAULT_PROFILE.id),
+    ];
+    const savedActiveId = localStorage.getItem(ACTIVE_PROFILE_STORAGE_KEY);
+    const activeProfile = withDefault.find((profile) => profile.id === savedActiveId)
+      || DEFAULT_PROFILE;
+
+    return { profiles: withDefault, activeProfile };
+  } catch {
+    return { profiles: [DEFAULT_PROFILE], activeProfile: DEFAULT_PROFILE };
+  }
+}
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -54,7 +86,7 @@ function openDatabase() {
   });
 }
 
-async function readSavedFiles() {
+async function readSavedFiles(profileId) {
   const database = await openDatabase();
 
   return new Promise((resolve, reject) => {
@@ -63,8 +95,11 @@ async function readSavedFiles() {
 
     request.onsuccess = () => {
       const records = request.result || [];
-      records.sort((a, b) => b.addedAt - a.addedAt);
-      resolve(records);
+      const profileFiles = records.filter(
+        (record) => (record.profileId || DEFAULT_PROFILE.id) === profileId,
+      );
+      profileFiles.sort((a, b) => b.addedAt - a.addedAt);
+      resolve(profileFiles);
     };
 
     request.onerror = () => reject(request.error || new Error('Could not read saved files.'));
@@ -186,6 +221,13 @@ function App() {
   const inputRef = useRef(null);
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [profiles, setProfiles] = useState([DEFAULT_PROFILE]);
+  const [activeProfile, setActiveProfile] = useState(DEFAULT_PROFILE);
+  const [profilesReady, setProfilesReady] = useState(false);
+  const [profileDialogOpen, setProfileDialogOpen] = useState(false);
+  const [addingProfile, setAddingProfile] = useState(false);
+  const [newProfileName, setNewProfileName] = useState('');
+  const [profileNameError, setProfileNameError] = useState('');
   const [saving, setSaving] = useState(false);
   const [storageError, setStorageError] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
@@ -197,9 +239,20 @@ function App() {
   const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' });
 
   useEffect(() => {
-    let active = true;
+    const settings = loadProfileSettings();
+    setProfiles(settings.profiles);
+    setActiveProfile(settings.activeProfile);
+    setProfilesReady(true);
+  }, []);
 
-    readSavedFiles()
+  useEffect(() => {
+    if (!profilesReady) return undefined;
+
+    let active = true;
+    setFiles([]);
+    setLoading(true);
+
+    readSavedFiles(activeProfile.id)
       .then((savedFiles) => {
         if (active) setFiles(savedFiles);
       })
@@ -213,10 +266,60 @@ function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [activeProfile.id, profilesReady]);
 
   const showMessage = (message, severity = 'success') => {
     setSnackbar({ open: true, message, severity });
+  };
+
+  const handleSwitchProfile = (profile) => {
+    try {
+      localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, profile.id);
+    } catch {
+      showMessage('Could not save the active profile in this browser.', 'error');
+      return;
+    }
+
+    setActiveProfile(profile);
+    setProfileDialogOpen(false);
+    setAddingProfile(false);
+  };
+
+  const handleCreateProfile = () => {
+    const name = newProfileName.trim();
+
+    if (!name) {
+      setProfileNameError('Enter a name for this account.');
+      return;
+    }
+
+    if (profiles.some((profile) => profile.name.toLowerCase() === name.toLowerCase())) {
+      setProfileNameError('An account with this name already exists.');
+      return;
+    }
+
+    const profile = {
+      id: window.crypto?.randomUUID?.()
+        || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      name,
+    };
+    const nextProfiles = [...profiles, profile];
+
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfiles));
+      localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, profile.id);
+    } catch {
+      showMessage('Could not save this account in browser storage.', 'error');
+      return;
+    }
+
+    setProfiles(nextProfiles);
+    setActiveProfile(profile);
+    setNewProfileName('');
+    setProfileNameError('');
+    setAddingProfile(false);
+    setProfileDialogOpen(false);
+    showMessage(`Switched to ${profile.name}`);
   };
 
   const handleFileSelection = async (event) => {
@@ -234,6 +337,7 @@ function App() {
       size: file.size,
       type: file.type || '',
       addedAt: addedAt + index,
+      profileId: activeProfile.id,
       blob: file,
     }));
 
@@ -307,6 +411,18 @@ function App() {
           <Typography variant="h6" component="div" sx={{ flexGrow: 1 }}>
             File storage
           </Typography>
+          <Button
+            color="inherit"
+            startIcon={<AccountCircleIcon />}
+            onClick={() => {
+              setAddingProfile(false);
+              setProfileNameError('');
+              setProfileDialogOpen(true);
+            }}
+            sx={{ mr: 1 }}
+          >
+            {activeProfile.name}
+          </Button>
           <Button
             variant="contained"
             startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <AddIcon />}
@@ -395,6 +511,96 @@ function App() {
           </List>
         )}
       </Container>
+
+      <Dialog
+        open={profileDialogOpen}
+        onClose={() => {
+          setProfileDialogOpen(false);
+          setAddingProfile(false);
+          setProfileNameError('');
+        }}
+        aria-labelledby="profile-dialog-title"
+        fullWidth
+        maxWidth="xs"
+      >
+        <DialogTitle id="profile-dialog-title">
+          {addingProfile ? 'Add account' : 'Switch account'}
+        </DialogTitle>
+        <DialogContent>
+          {addingProfile ? (
+            <TextField
+              autoFocus
+              fullWidth
+              margin="dense"
+              label="Name"
+              placeholder="Enter a name"
+              value={newProfileName}
+              onChange={(event) => {
+                setNewProfileName(event.target.value);
+                setProfileNameError('');
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') handleCreateProfile();
+              }}
+              error={Boolean(profileNameError)}
+              helperText={profileNameError || 'This name identifies the local profile.'}
+              inputProps={{ maxLength: 40 }}
+            />
+          ) : (
+            <>
+              <List disablePadding>
+                {profiles.map((profile) => (
+                  <ListItem key={profile.id} disablePadding>
+                    <ListItemButton
+                      selected={profile.id === activeProfile.id}
+                      onClick={() => handleSwitchProfile(profile)}
+                    >
+                      <ListItemText
+                        primary={profile.name}
+                        secondary={profile.id === activeProfile.id ? 'Current account' : undefined}
+                      />
+                    </ListItemButton>
+                  </ListItem>
+                ))}
+              </List>
+              <Alert severity="info" sx={{ mt: 2 }}>
+                These profiles keep file lists separate on this browser, but they are not password-protected.
+                Anyone using this browser can switch between them.
+              </Alert>
+            </>
+          )}
+        </DialogContent>
+        <DialogActions>
+          {addingProfile ? (
+            <>
+              <Button onClick={() => {
+                setAddingProfile(false);
+                setNewProfileName('');
+                setProfileNameError('');
+              }}>
+                Back
+              </Button>
+              <Button onClick={handleCreateProfile} variant="contained">
+                Add account
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                startIcon={<AddIcon />}
+                onClick={() => {
+                  setNewProfileName('');
+                  setProfileNameError('');
+                  setAddingProfile(true);
+                }}
+              >
+                Add account
+              </Button>
+              <Button onClick={() => setProfileDialogOpen(false)}>Close</Button>
+            </>
+          )}
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={Boolean(selectedFile)}
