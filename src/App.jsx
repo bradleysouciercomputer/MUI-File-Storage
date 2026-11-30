@@ -15,6 +15,7 @@ import {
   IconButton,
   List,
   ListItem,
+  ListItemButton,
   ListItemIcon,
   ListItemText,
   Snackbar,
@@ -150,6 +151,37 @@ function fileType(name, mimeType) {
   return extension ? `${extension.toUpperCase()} FILE` : 'FILE';
 }
 
+const TEXT_FILE_EXTENSIONS = new Set([
+  'txt', 'text', 'md', 'markdown', 'csv', 'tsv', 'json', 'jsonl',
+  'xml', 'html', 'htm', 'css', 'scss', 'less', 'js', 'jsx', 'mjs',
+  'cjs', 'ts', 'tsx', 'py', 'java', 'c', 'h', 'cpp', 'hpp', 'cs',
+  'sql', 'yaml', 'yml', 'toml', 'ini', 'conf', 'log', 'sh', 'bash',
+  'bat', 'ps1', 'env', 'svg', 'properties', 'gitignore',
+]);
+
+function isPreviewableTextFile(file) {
+  const mimeType = (file.type || '').toLowerCase();
+  const textMimeTypes = new Set([
+    'application/json',
+    'application/ld+json',
+    'application/javascript',
+    'application/xml',
+    'application/yaml',
+    'application/x-yaml',
+    'application/sql',
+    'application/typescript',
+    'application/x-sh',
+    'image/svg+xml',
+  ]);
+
+  if (mimeType.startsWith('text/') || textMimeTypes.has(mimeType)) {
+    return true;
+  }
+
+  const extension = file.name.split('.').pop()?.toLowerCase();
+  return TEXT_FILE_EXTENSIONS.has(extension);
+}
+
 function App() {
   const inputRef = useRef(null);
   const [files, setFiles] = useState([]);
@@ -158,6 +190,10 @@ function App() {
   const [storageError, setStorageError] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [previewFile, setPreviewFile] = useState(null);
+  const [previewText, setPreviewText] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
   const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' });
 
   useEffect(() => {
@@ -212,6 +248,24 @@ function App() {
       );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handlePreview = async (file) => {
+    if (!isPreviewableTextFile(file)) return;
+
+    setPreviewFile(file);
+    setPreviewText('');
+    setPreviewError('');
+    setPreviewLoading(true);
+
+    try {
+      const text = await file.blob.text();
+      setPreviewText(text);
+    } catch {
+      setPreviewError('This file could not be previewed.');
+    } finally {
+      setPreviewLoading(false);
     }
   };
 
@@ -293,6 +347,7 @@ function App() {
             {files.map((file, index) => (
               <React.Fragment key={file.id}>
                 <ListItem
+                  disablePadding
                   secondaryAction={
                     <Stack direction="row" spacing={1}>
                       <Tooltip title="Download">
@@ -316,17 +371,23 @@ function App() {
                     </Stack>
                   }
                 >
-                  <ListItemIcon>
-                    <InsertDriveFileOutlinedIcon />
-                  </ListItemIcon>
-                  <ListItemText
-                    primary={file.name}
-                    secondary={`${fileType(file.name, file.type)} · ${formatBytes(file.size)} · ${formatDate(file.addedAt)}`}
-                    slotProps={{
-                      primary: { noWrap: true },
-                      secondary: { noWrap: true },
-                    }}
-                  />
+                  <ListItemButton
+                    onClick={() => handlePreview(file)}
+                    disabled={!isPreviewableTextFile(file)}
+                    aria-label={isPreviewableTextFile(file) ? `Preview ${file.name}` : undefined}
+                  >
+                    <ListItemIcon>
+                      <InsertDriveFileOutlinedIcon />
+                    </ListItemIcon>
+                    <ListItemText
+                      primary={file.name}
+                      secondary={`${fileType(file.name, file.type)} · ${formatBytes(file.size)} · ${formatDate(file.addedAt)}`}
+                      slotProps={{
+                        primary: { noWrap: true },
+                        secondary: { noWrap: true },
+                      }}
+                    />
+                  </ListItemButton>
                 </ListItem>
                 {index < files.length - 1 && <Divider component="li" />}
               </React.Fragment>
@@ -353,6 +414,41 @@ function App() {
           <Button onClick={handleDelete} color="error" disabled={deleting}>
             {deleting ? 'Deleting…' : 'Delete'}
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(previewFile)}
+        onClose={() => setPreviewFile(null)}
+        fullWidth
+        maxWidth="md"
+        aria-labelledby="preview-dialog-title"
+      >
+        <DialogTitle id="preview-dialog-title">{previewFile?.name}</DialogTitle>
+        <DialogContent dividers>
+          {previewLoading ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
+              <CircularProgress />
+            </Box>
+          ) : previewError ? (
+            <Alert severity="error">{previewError}</Alert>
+          ) : (
+            <Box
+              component="pre"
+              sx={{
+                m: 0,
+                whiteSpace: 'pre-wrap',
+                overflowWrap: 'anywhere',
+                fontFamily: 'monospace',
+                fontSize: 14,
+              }}
+            >
+              {previewText}
+            </Box>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPreviewFile(null)}>Close</Button>
         </DialogActions>
       </Dialog>
 
