@@ -24,7 +24,7 @@ import {
   Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import DeleteIcon from '@mui/icons-material/Delete';
 import DownloadIcon from '@mui/icons-material/Download';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 
@@ -310,7 +310,7 @@ function App() {
                           aria-label={`Delete ${file.name}`}
                           onClick={() => setSelectedFile(file)}
                         >
-                          <DeleteOutlineIcon />
+                          <DeleteIcon />
                         </IconButton>
                       </Tooltip>
                     </Stack>
