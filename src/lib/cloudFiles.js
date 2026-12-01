@@ -1,0 +1,114 @@
+import { createClient } from '@supabase/supabase-js';
+
+export const SUPABASE_URL = 'https://fvyyciupxgphgmquvaah.supabase.co';
+export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_iQhrOarnHJyUd5mQLUclDQ_cTBvYCGX';
+export const STORAGE_BUCKET = 'user-files';
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  auth: {
+    autoRefreshToken: true,
+    persistSession: true,
+    detectSessionInUrl: true,
+  },
+});
+
+export function normalizeCloudFile(record) {
+  return {
+    id: record.id,
+    name: record.name,
+    size: Number(record.size) || 0,
+    type: record.mime_type || '',
+    addedAt: new Date(record.created_at).getTime(),
+    storagePath: record.storage_path,
+    isCloud: true,
+  };
+}
+
+export async function listCloudFiles() {
+  const { data, error } = await supabase
+    .from('user_files')
+    .select('id, name, size, mime_type, storage_path, created_at')
+    .order('created_at', { ascending: false });
+
+  if (error) throw error;
+  return (data || []).map(normalizeCloudFile);
+}
+
+export async function uploadCloudFile(file, userId) {
+  const blob = file.blob || file;
+  const name = file.name || 'Untitled file';
+  const size = Number(file.size ?? blob.size ?? 0);
+  const mimeType = file.type || blob.type || '';
+
+  if (size > MAX_UPLOAD_BYTES) {
+    throw new Error('Files must be 50 MB or smaller.');
+  }
+
+  const id = crypto.randomUUID();
+  const storagePath = `${userId}/${id}`;
+  const { error: uploadError } = await supabase.storage
+    .from(STORAGE_BUCKET)
+    .upload(storagePath, blob, {
+      contentType: mimeType || 'application/octet-stream',
+      upsert: false,
+    });
+
+  if (uploadError) throw uploadError;
+
+  const { data, error } = await supabase
+    .from('user_files')
+    .insert({
+      id,
+      user_id: userId,
+      name,
+      storage_path: storagePath,
+      size,
+      mime_type: mimeType,
+    })
+    .select('id, name, size, mime_type, storage_path, created_at')
+    .single();
+
+  if (error) {
+    await supabase.storage.from(STORAGE_BUCKET).remove([storagePath]);
+    throw error;
+  }
+
+  return normalizeCloudFile(data);
+}
+
+export async function renameCloudFile(file, name) {
+  const { data, error } = await supabase
+    .from('user_files')
+    .update({ name, updated_at: new Date().toISOString() })
+    .eq('id', file.id)
+    .select('id, name, size, mime_type, storage_path, created_at')
+    .single();
+
+  if (error) throw error;
+  return normalizeCloudFile(data);
+}
+
+export async function deleteCloudFile(file) {
+  const { error: storageError } = await supabase.storage
+    .from(STORAGE_BUCKET)
+    .remove([file.storagePath]);
+
+  if (storageError) throw storageError;
+
+  const { error } = await supabase
+    .from('user_files')
+    .delete()
+    .eq('id', file.id);
+
+  if (error) throw error;
+}
+
+export async function downloadCloudFile(file) {
+  const { data, error } = await supabase.storage
+    .from(STORAGE_BUCKET)
+    .download(file.storagePath);
+
+  if (error) throw error;
+  return data;
+}
