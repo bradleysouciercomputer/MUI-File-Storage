@@ -22,6 +22,8 @@ import {
   Snackbar,
   Stack,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Toolbar,
   Tooltip,
   Typography,
@@ -31,16 +33,27 @@ import AddIcon from '@mui/icons-material/Add';
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
 import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
+import CloudOutlinedIcon from '@mui/icons-material/CloudOutlined';
+import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import DeleteIcon from '@mui/icons-material/Delete';
 import EditIcon from '@mui/icons-material/Edit';
 import DownloadIcon from '@mui/icons-material/Download';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
+import {
+  downloadCloudFile,
+  deleteCloudFile,
+  listCloudFiles,
+  renameCloudFile,
+  uploadCloudFile,
+  supabase,
+} from './lib/cloudFiles.js';
 
 const DATABASE_NAME = 'mui-file-storage';
 const STORE_NAME = 'files';
 const PROFILE_STORAGE_KEY = 'mui-file-storage-profiles';
 const ACTIVE_PROFILE_STORAGE_KEY = 'mui-file-storage-active-profile';
+const STORAGE_MODE_STORAGE_KEY = 'mui-file-storage-mode';
 const THEME_MODE_STORAGE_KEY = 'mui-file-storage-theme-mode';
 const DEFAULT_PROFILE = { id: 'default', name: 'My files' };
 
@@ -303,6 +316,21 @@ function App() {
     }
   });
   const theme = useMemo(() => createTheme({ palette: { mode } }), [mode]);
+  const [storageMode, setStorageMode] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_MODE_STORAGE_KEY) === 'cloud' ? 'cloud' : 'local';
+    } catch {
+      return 'local';
+    }
+  });
+  const [cloudUser, setCloudUser] = useState(null);
+  const [cloudAuthReady, setCloudAuthReady] = useState(false);
+  const [cloudDialogOpen, setCloudDialogOpen] = useState(false);
+  const [cloudAuthMode, setCloudAuthMode] = useState('signIn');
+  const [cloudEmail, setCloudEmail] = useState('');
+  const [cloudPassword, setCloudPassword] = useState('');
+  const [cloudAuthError, setCloudAuthError] = useState('');
+  const [cloudAuthBusy, setCloudAuthBusy] = useState(false);
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [profiles, setProfiles] = useState([DEFAULT_PROFILE]);
@@ -330,6 +358,15 @@ function App() {
   const [previewError, setPreviewError] = useState('');
   const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' });
 
+  const changeStorageMode = (nextMode) => {
+    try {
+      localStorage.setItem(STORAGE_MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // The selection still applies for this session.
+    }
+    setStorageMode(nextMode);
+  };
+
   useEffect(() => {
     const settings = loadProfileSettings();
     setProfiles(settings.profiles);
@@ -338,7 +375,43 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!profilesReady) return undefined;
+    let mounted = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+      setCloudUser(session?.user || null);
+      if (event === 'SIGNED_OUT' || !session) {
+        changeStorageMode('local');
+      }
+    });
+
+    supabase.auth.getSession()
+      .then(({ data, error }) => {
+        if (!mounted) return;
+        if (error) {
+          setStorageError(error.message || 'Could not restore your cloud session.');
+        }
+        const user = data?.session?.user || null;
+        setCloudUser(user);
+        if (!user && storageMode === 'cloud') {
+          changeStorageMode('local');
+        }
+        setCloudAuthReady(true);
+      })
+      .catch((error) => {
+        if (!mounted) return;
+        setStorageError(error.message || 'Could not restore your cloud session.');
+        changeStorageMode('local');
+        setCloudAuthReady(true);
+      });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!profilesReady || storageMode !== 'local') return undefined;
 
     let active = true;
     setFiles([]);
@@ -358,7 +431,31 @@ function App() {
     return () => {
       active = false;
     };
-  }, [activeProfile.id, profilesReady]);
+  }, [activeProfile.id, profilesReady, storageMode]);
+
+  useEffect(() => {
+    if (storageMode !== 'cloud' || !cloudAuthReady || !cloudUser) return undefined;
+
+    let active = true;
+    setFiles([]);
+    setLoading(true);
+    setStorageError('');
+
+    listCloudFiles()
+      .then((cloudFiles) => {
+        if (active) setFiles(cloudFiles);
+      })
+      .catch((error) => {
+        if (active) setStorageError(error.message || 'Could not load cloud files.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [storageMode, cloudUser?.id, cloudAuthReady]);
 
   const handleToggleTheme = () => {
     setMode((currentMode) => {
@@ -374,6 +471,81 @@ function App() {
 
   const showMessage = (message, severity = 'success') => {
     setSnackbar({ open: true, message, severity });
+  };
+
+  const handleStorageModeChange = (nextMode) => {
+    if (!nextMode) return;
+    if (nextMode === 'cloud' && !cloudUser) {
+      setCloudAuthMode('signIn');
+      setCloudAuthError('');
+      setCloudDialogOpen(true);
+      return;
+    }
+    changeStorageMode(nextMode);
+  };
+
+  const handleCloudAuth = async () => {
+    const email = cloudEmail.trim();
+    if (!email || !cloudPassword) {
+      setCloudAuthError('Enter your email and password.');
+      return;
+    }
+
+    setCloudAuthBusy(true);
+    setCloudAuthError('');
+    try {
+      if (cloudAuthMode === 'signUp') {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password: cloudPassword,
+          options: {
+            emailRedirectTo: `${window.location.origin}${window.location.pathname}`,
+          },
+        });
+        if (error) throw error;
+
+        if (!data.session) {
+          setCloudPassword('');
+          setCloudAuthMode('signIn');
+          showMessage('Check your email for a confirmation link, then sign in.', 'info');
+          return;
+        }
+
+        setCloudUser(data.user);
+      } else {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email,
+          password: cloudPassword,
+        });
+        if (error) throw error;
+        setCloudUser(data.user);
+      }
+
+      setCloudPassword('');
+      setCloudDialogOpen(false);
+      changeStorageMode('cloud');
+      showMessage('Cloud storage connected');
+    } catch (error) {
+      setCloudAuthError(error.message || 'Could not connect to your cloud account.');
+    } finally {
+      setCloudAuthBusy(false);
+    }
+  };
+
+  const handleCloudSignOut = async () => {
+    setCloudAuthBusy(true);
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+      setCloudUser(null);
+      changeStorageMode('local');
+      setCloudDialogOpen(false);
+      showMessage('Signed out of cloud storage');
+    } catch (error) {
+      setCloudAuthError(error.message || 'Could not sign out.');
+    } finally {
+      setCloudAuthBusy(false);
+    }
   };
 
   const handleSwitchProfile = (profile) => {
@@ -506,11 +678,57 @@ function App() {
     }
   };
 
+  const handleCloudUploads = async (items) => {
+    if (!cloudUser || items.length === 0) return;
+
+    setSaving(true);
+    const uploaded = [];
+    const failures = [];
+
+    for (const item of items) {
+      try {
+        uploaded.push(await uploadCloudFile(item, cloudUser.id));
+      } catch (error) {
+        failures.push(`${item.name || 'File'}: ${error.message || 'Upload failed'}`);
+      }
+    }
+
+    if (uploaded.length > 0) {
+      setFiles((current) => [...uploaded, ...current].sort((a, b) => b.addedAt - a.addedAt));
+    }
+
+    if (failures.length > 0) {
+      const summary = `${uploaded.length} uploaded, ${failures.length} failed. ${failures[0]}`;
+      showMessage(summary, 'error');
+    } else {
+      showMessage(uploaded.length === 1 ? 'File uploaded' : `${uploaded.length} files uploaded`);
+    }
+    setSaving(false);
+  };
+
+  const handleImportLocalFiles = async () => {
+    try {
+      const localFiles = await readSavedFiles(activeProfile.id);
+      if (localFiles.length === 0) {
+        showMessage(`No files in the local profile “${activeProfile.name}”.`, 'info');
+        return;
+      }
+      await handleCloudUploads(localFiles);
+    } catch (error) {
+      showMessage(error.message || 'Could not read local files for import.', 'error');
+    }
+  };
+
   const handleFileSelection = async (event) => {
     const selected = Array.from(event.target.files || []);
     event.target.value = '';
 
     if (selected.length === 0) return;
+
+    if (storageMode === 'cloud') {
+      await handleCloudUploads(selected);
+      return;
+    }
 
     setSaving(true);
 
@@ -552,20 +770,18 @@ function App() {
     setPreviewFile(file);
     setPreviewText('');
     setPreviewError('');
-    setPreviewLoading(previewType === 'text');
-
-    if (previewType !== 'text') {
-      setPreviewUrl(URL.createObjectURL(file.blob));
-      return;
-    }
-
     setPreviewUrl('');
+    setPreviewLoading(true);
 
     try {
-      const text = await file.blob.text();
-      setPreviewText(text);
-    } catch {
-      setPreviewError('This file could not be previewed.');
+      const blob = file.isCloud ? await downloadCloudFile(file) : file.blob;
+      if (previewType === 'text') {
+        setPreviewText(await blob.text());
+      } else {
+        setPreviewUrl(URL.createObjectURL(blob));
+      }
+    } catch (error) {
+      setPreviewError(error.message || 'This file could not be previewed.');
     } finally {
       setPreviewLoading(false);
     }
@@ -608,8 +824,13 @@ function App() {
 
     setRenamingFile(true);
     try {
-      const renamedFile = { ...fileToRename, name };
-      await saveFiles([renamedFile]);
+      let renamedFile;
+      if (fileToRename.isCloud) {
+        renamedFile = await renameCloudFile(fileToRename, name);
+      } else {
+        renamedFile = { ...fileToRename, name };
+        await saveFiles([renamedFile]);
+      }
       setFiles((current) => current.map((file) => (
         file.id === renamedFile.id ? renamedFile : file
       )));
@@ -627,7 +848,11 @@ function App() {
 
     setDeleting(true);
     try {
-      await removeSavedFile(selectedFile.id);
+      if (selectedFile.isCloud) {
+        await deleteCloudFile(selectedFile);
+      } else {
+        await removeSavedFile(selectedFile.id);
+      }
       setFiles((current) => current.filter((file) => file.id !== selectedFile.id));
       setSelectedFile(null);
       showMessage('File deleted');
@@ -638,9 +863,10 @@ function App() {
     }
   };
 
-  const handleDownload = (file) => {
+  const handleDownload = async (file) => {
     try {
-      const url = URL.createObjectURL(file.blob);
+      const blob = file.isCloud ? await downloadCloudFile(file) : file.blob;
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
       link.download = file.name;
@@ -648,8 +874,8 @@ function App() {
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch {
-      showMessage('Could not download this file.', 'error');
+    } catch (error) {
+      showMessage(error.message || 'Could not download this file.', 'error');
     }
   };
 
@@ -673,6 +899,7 @@ function App() {
           >
             File storage
           </Typography>
+          {storageMode === 'local' ? (
           <Button
             color="inherit"
             size={isMobile ? 'small' : 'medium'}
@@ -695,6 +922,26 @@ function App() {
               {activeProfile.name}
             </Box>
           </Button>
+          ) : (
+            <Button
+              color="inherit"
+              size={isMobile ? 'small' : 'medium'}
+              startIcon={<AccountCircleIcon />}
+              onClick={() => setCloudDialogOpen(true)}
+              aria-label={`Cloud account: ${cloudUser?.email || ''}`}
+              sx={{
+                mr: { xs: 0, sm: 1 },
+                minWidth: 0,
+                maxWidth: { xs: 112, sm: 200 },
+                px: { xs: 0.75, sm: 1.5 },
+                '& .MuiButton-startIcon': { mr: { xs: 0.5, sm: 1 } },
+              }}
+            >
+              <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {cloudUser?.email || 'Cloud account'}
+              </Box>
+            </Button>
+          )}
           <Tooltip title={mode === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}>
             <IconButton
               color="inherit"
@@ -731,9 +978,43 @@ function App() {
         <Typography variant="h5" component="h1">
           Files
         </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 3 }}>
-          Files are stored in this browser.
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>
+          {storageMode === 'cloud'
+            ? `Stored in your cloud account · ${files.length} files · ${formatBytes(files.reduce((total, file) => total + file.size, 0))} used.`
+            : 'Files are stored in this browser.'}
         </Typography>
+
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          spacing={1.5}
+          alignItems={{ xs: 'stretch', sm: 'center' }}
+          sx={{ mb: 3 }}
+        >
+          <ToggleButtonGroup
+            exclusive
+            size="small"
+            value={storageMode}
+            onChange={(_event, nextMode) => handleStorageModeChange(nextMode)}
+            aria-label="Storage location"
+          >
+            <ToggleButton value="local">Local</ToggleButton>
+            <ToggleButton value="cloud">Cloud</ToggleButton>
+          </ToggleButtonGroup>
+          {storageMode === 'cloud' && (
+            <Tooltip title={`Upload files from the local profile “${activeProfile.name}”`}>
+              <span>
+                <Button
+                  size="small"
+                  startIcon={<CloudUploadOutlinedIcon />}
+                  onClick={handleImportLocalFiles}
+                  disabled={saving || loading}
+                >
+                  Import local files
+                </Button>
+              </span>
+            </Tooltip>
+          )}
+        </Stack>
 
         {storageError ? (
           <Alert severity="error">{storageError}</Alert>
@@ -821,6 +1102,94 @@ function App() {
           </List>
         )}
       </Container>
+
+      <Dialog
+        open={cloudDialogOpen}
+        onClose={() => !cloudAuthBusy && setCloudDialogOpen(false)}
+        aria-labelledby="cloud-dialog-title"
+        fullWidth
+        maxWidth="xs"
+      >
+        <DialogTitle id="cloud-dialog-title">
+          {cloudUser ? 'Cloud account' : cloudAuthMode === 'signUp' ? 'Create cloud account' : 'Sign in to cloud storage'}
+        </DialogTitle>
+        <DialogContent>
+          {cloudUser ? (
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <Typography>{cloudUser.email}</Typography>
+              <Typography variant="body2" color="text.secondary">
+                Your files are stored in your private cloud account and are available when you sign in on another device.
+              </Typography>
+            </Stack>
+          ) : (
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <TextField
+                autoFocus
+                fullWidth
+                label="Email"
+                type="email"
+                value={cloudEmail}
+                onChange={(event) => {
+                  setCloudEmail(event.target.value);
+                  setCloudAuthError('');
+                }}
+                autoComplete="email"
+              />
+              <TextField
+                fullWidth
+                label="Password"
+                type="password"
+                value={cloudPassword}
+                onChange={(event) => {
+                  setCloudPassword(event.target.value);
+                  setCloudAuthError('');
+                }}
+                autoComplete={cloudAuthMode === 'signUp' ? 'new-password' : 'current-password'}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') handleCloudAuth();
+                }}
+              />
+              {cloudAuthError && <Alert severity="error">{cloudAuthError}</Alert>}
+              <Typography variant="body2" color="text.secondary">
+                Cloud files are private to your account. The local storage option remains available without signing in.
+              </Typography>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          {cloudUser ? (
+            <>
+              <Button color="error" onClick={handleCloudSignOut} disabled={cloudAuthBusy}>
+                {cloudAuthBusy ? 'Signing out…' : 'Sign out'}
+              </Button>
+              <Button onClick={() => setCloudDialogOpen(false)} disabled={cloudAuthBusy}>
+                Close
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                onClick={() => {
+                  setCloudAuthMode((current) => current === 'signIn' ? 'signUp' : 'signIn');
+                  setCloudAuthError('');
+                }}
+                disabled={cloudAuthBusy}
+              >
+                {cloudAuthMode === 'signUp' ? 'Have an account? Sign in' : 'Create account'}
+              </Button>
+              <Button
+                variant="contained"
+                onClick={handleCloudAuth}
+                disabled={cloudAuthBusy || !cloudEmail.trim() || !cloudPassword}
+              >
+                {cloudAuthBusy
+                  ? 'Please wait…'
+                  : cloudAuthMode === 'signUp' ? 'Create account' : 'Sign in'}
+              </Button>
+            </>
+          )}
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={profileDialogOpen}
