@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AppBar,
@@ -6,6 +6,7 @@ import {
   Button,
   CircularProgress,
   Container,
+  CssBaseline,
   Dialog,
   DialogActions,
   DialogContent,
@@ -27,16 +28,20 @@ import {
   useMediaQuery,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
+import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
+import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
 import DeleteIcon from '@mui/icons-material/Delete';
 import EditIcon from '@mui/icons-material/Edit';
 import DownloadIcon from '@mui/icons-material/Download';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
+import { createTheme, ThemeProvider } from '@mui/material/styles';
 
 const DATABASE_NAME = 'mui-file-storage';
 const STORE_NAME = 'files';
 const PROFILE_STORAGE_KEY = 'mui-file-storage-profiles';
 const ACTIVE_PROFILE_STORAGE_KEY = 'mui-file-storage-active-profile';
+const THEME_MODE_STORAGE_KEY = 'mui-file-storage-theme-mode';
 const DEFAULT_PROFILE = { id: 'default', name: 'My files' };
 
 function loadProfileSettings() {
@@ -290,6 +295,14 @@ function isPreviewableFile(file) {
 function App() {
   const inputRef = useRef(null);
   const isMobile = useMediaQuery('(max-width:600px)');
+  const [mode, setMode] = useState(() => {
+    try {
+      return localStorage.getItem(THEME_MODE_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+  const theme = useMemo(() => createTheme({ palette: { mode } }), [mode]);
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [profiles, setProfiles] = useState([DEFAULT_PROFILE]);
@@ -346,6 +359,18 @@ function App() {
       active = false;
     };
   }, [activeProfile.id, profilesReady]);
+
+  const handleToggleTheme = () => {
+    setMode((currentMode) => {
+      const nextMode = currentMode === 'light' ? 'dark' : 'light';
+      try {
+        localStorage.setItem(THEME_MODE_STORAGE_KEY, nextMode);
+      } catch {
+        // The current session can still use the selected theme.
+      }
+      return nextMode;
+    });
+  };
 
   const showMessage = (message, severity = 'success') => {
     setSnackbar({ open: true, message, severity });
@@ -629,7 +654,9 @@ function App() {
   };
 
   return (
-    <Box sx={{ minHeight: '100vh' }}>
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <Box sx={{ minHeight: '100vh' }}>
       <AppBar position="static" color="default" elevation={0}>
         <Toolbar
           sx={{
@@ -668,6 +695,17 @@ function App() {
               {activeProfile.name}
             </Box>
           </Button>
+          <Tooltip title={mode === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}>
+            <IconButton
+              color="inherit"
+              size={isMobile ? 'small' : 'medium'}
+              onClick={handleToggleTheme}
+              aria-label={mode === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+              sx={{ flexShrink: 0, mr: { xs: 0, sm: 1 } }}
+            >
+              {mode === 'light' ? <DarkModeOutlinedIcon /> : <LightModeOutlinedIcon />}
+            </IconButton>
+          </Tooltip>
           <Button
             variant="contained"
             size={isMobile ? 'small' : 'medium'}
@@ -1098,7 +1136,8 @@ function App() {
           {snackbar.message}
         </Alert>
       </Snackbar>
-    </Box>
+      </Box>
+    </ThemeProvider>
   );
 }
 
