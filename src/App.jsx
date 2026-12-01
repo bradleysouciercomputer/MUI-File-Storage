@@ -33,7 +33,6 @@ import AddIcon from '@mui/icons-material/Add';
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
 import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
-import CloudOutlinedIcon from '@mui/icons-material/CloudOutlined';
 import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import DeleteIcon from '@mui/icons-material/Delete';
 import EditIcon from '@mui/icons-material/Edit';
@@ -388,7 +387,7 @@ function App() {
       .then(({ data, error }) => {
         if (!mounted) return;
         if (error) {
-          setStorageError(error.message || 'Could not restore your cloud session.');
+          setCloudAuthError(error.message || 'Could not restore your cloud session.');
         }
         const user = data?.session?.user || null;
         setCloudUser(user);
@@ -399,7 +398,7 @@ function App() {
       })
       .catch((error) => {
         if (!mounted) return;
-        setStorageError(error.message || 'Could not restore your cloud session.');
+        setCloudAuthError(error.message || 'Could not restore your cloud session.');
         changeStorageMode('local');
         setCloudAuthReady(true);
       });
@@ -416,6 +415,7 @@ function App() {
     let active = true;
     setFiles([]);
     setLoading(true);
+    setStorageError('');
 
     readSavedFiles(activeProfile.id)
       .then((savedFiles) => {
