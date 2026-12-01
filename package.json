@@ -14,7 +14,8 @@
     "@mui/icons-material": "^9.5.0",
     "@mui/material": "^9.5.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "@supabase/supabase-js": "2.120.0"
   },
   "devDependencies": {
     "vite": "^8.4.0"
