@@ -33,6 +33,8 @@ import AddIcon from '@mui/icons-material/Add';
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
 import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import ShareOutlinedIcon from '@mui/icons-material/ShareOutlined';
 import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import DeleteIcon from '@mui/icons-material/Delete';
 import EditIcon from '@mui/icons-material/Edit';
@@ -41,6 +43,10 @@ import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutl
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import {
   downloadCloudFile,
+  getSharedCloudFile,
+  listCloudFileShares,
+  createCloudFileShare,
+  revokeCloudFileShare,
   deleteCloudFile,
   listCloudFiles,
   renameCloudFile,
@@ -330,6 +336,18 @@ function App() {
   const [cloudPassword, setCloudPassword] = useState('');
   const [cloudAuthError, setCloudAuthError] = useState('');
   const [cloudAuthBusy, setCloudAuthBusy] = useState(false);
+  const [sharedToken] = useState(() => new URLSearchParams(window.location.search).get('share') || '');
+  const [sharedResource, setSharedResource] = useState(null);
+  const [sharedResourceLoading, setSharedResourceLoading] = useState(Boolean(
+    new URLSearchParams(window.location.search).get('share'),
+  ));
+  const [sharedResourceError, setSharedResourceError] = useState('');
+  const [fileToShare, setFileToShare] = useState(null);
+  const [fileShares, setFileShares] = useState([]);
+  const [shareLoading, setShareLoading] = useState(false);
+  const [shareCreating, setShareCreating] = useState(false);
+  const [revokingShareId, setRevokingShareId] = useState('');
+  const [shareError, setShareError] = useState('');
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [profiles, setProfiles] = useState([DEFAULT_PROFILE]);
@@ -410,6 +428,27 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (!sharedToken) return undefined;
+
+    let active = true;
+    setSharedResourceLoading(true);
+    getSharedCloudFile(sharedToken)
+      .then((resource) => {
+        if (active) setSharedResource(resource);
+      })
+      .catch((error) => {
+        if (active) setSharedResourceError(error.message || 'This share link is unavailable.');
+      })
+      .finally(() => {
+        if (active) setSharedResourceLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [sharedToken]);
+
+  useEffect(() => {
     if (!profilesReady || storageMode !== 'local') return undefined;
 
     let active = true;
@@ -482,6 +521,72 @@ function App() {
       return;
     }
     changeStorageMode(nextMode);
+  };
+
+  const buildShareUrl = (token) => {
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('share', token);
+    return url.toString();
+  };
+
+  const openShareDialog = async (file) => {
+    if (!file.isCloud) {
+      showMessage('Switch to Cloud and import this file before sharing it.', 'info');
+      return;
+    }
+
+    setFileToShare(file);
+    setFileShares([]);
+    setShareError('');
+    setShareLoading(true);
+    try {
+      setFileShares(await listCloudFileShares(file.id));
+    } catch (error) {
+      setShareError(error.message || 'Could not load share links.');
+    } finally {
+      setShareLoading(false);
+    }
+  };
+
+  const handleCreateShare = async () => {
+    if (!fileToShare || !cloudUser || !fileToShare.isCloud) return;
+
+    setShareCreating(true);
+    setShareError('');
+    try {
+      const share = await createCloudFileShare(fileToShare.id, cloudUser.id);
+      setFileShares((current) => [share, ...current]);
+      showMessage('Share link created');
+    } catch (error) {
+      setShareError(error.message || 'Could not create a share link.');
+    } finally {
+      setShareCreating(false);
+    }
+  };
+
+  const handleCopyShare = async (token) => {
+    try {
+      await navigator.clipboard.writeText(buildShareUrl(token));
+      showMessage('Share link copied');
+    } catch {
+      setShareError('Could not copy automatically. Select the link and copy it manually.');
+    }
+  };
+
+  const handleRevokeShare = async (shareId) => {
+    setRevokingShareId(shareId);
+    setShareError('');
+    try {
+      await revokeCloudFileShare(shareId);
+      setFileShares((current) => current.filter((share) => share.id !== shareId));
+      showMessage('Share link revoked');
+    } catch (error) {
+      setShareError(error.message || 'Could not revoke this share link.');
+    } finally {
+      setRevokingShareId('');
+    }
   };
 
   const handleCloudAuth = async () => {
@@ -879,6 +984,60 @@ function App() {
     }
   };
 
+  if (sharedToken) {
+    return (
+      <ThemeProvider theme={theme}>
+        <CssBaseline />
+        <Box sx={{ minHeight: '100vh' }}>
+          <AppBar position="static" color="default" elevation={0}>
+            <Toolbar>
+              <Typography variant="h6" component="div">File storage</Typography>
+            </Toolbar>
+          </AppBar>
+          <Container component="main" maxWidth="sm" sx={{ py: { xs: 3, sm: 5 }, px: { xs: 2, sm: 3 } }}>
+            {sharedResourceLoading ? (
+              <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+                <CircularProgress />
+              </Box>
+            ) : sharedResourceError ? (
+              <Alert severity="error">{sharedResourceError}</Alert>
+            ) : sharedResource ? (
+              <Stack spacing={2}>
+                <Typography variant="h5" component="h1">Shared file</Typography>
+                <Box>
+                  <Typography variant="h6" component="div" sx={{ overflowWrap: 'anywhere' }}>
+                    {sharedResource.file.name}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    {fileType(sharedResource.file.name, sharedResource.file.mimeType)}
+                    {' · '}
+                    {formatBytes(sharedResource.file.size)}
+                  </Typography>
+                </Box>
+                <Button
+                  component="a"
+                  href={sharedResource.signedUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  variant="contained"
+                  startIcon={<DownloadIcon />}
+                  sx={{ alignSelf: 'flex-start' }}
+                >
+                  Download file
+                </Button>
+                <Typography variant="body2" color="text.secondary">
+                  This link provides access to this file only. The owner can revoke access at any time.
+                </Typography>
+              </Stack>
+            ) : (
+              <Alert severity="error">This share link is unavailable.</Alert>
+            )}
+          </Container>
+        </Box>
+      </ThemeProvider>
+    );
+  }
+
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
@@ -1077,6 +1236,17 @@ function App() {
                           <EditIcon />
                         </IconButton>
                       </Tooltip>
+                      <Tooltip title={file.isCloud ? 'Share' : 'Import to Cloud to share'}>
+                        <span>
+                          <IconButton
+                            aria-label={file.isCloud ? `Share ${file.name}` : `Import ${file.name} to Cloud to share`}
+                            onClick={() => openShareDialog(file)}
+                            disabled={!file.isCloud}
+                          >
+                            <ShareOutlinedIcon />
+                          </IconButton>
+                        </span>
+                      </Tooltip>
                       <Tooltip title="Download">
                         <IconButton
                           aria-label={`Download ${file.name}`}
@@ -1102,6 +1272,75 @@ function App() {
           </List>
         )}
       </Container>
+
+      <Dialog
+        open={Boolean(fileToShare)}
+        onClose={() => !shareCreating && setFileToShare(null)}
+        aria-labelledby="share-file-dialog-title"
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle id="share-file-dialog-title">Share file</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            Anyone with a share link can download this file. Links stay active until you revoke them.
+          </DialogContentText>
+          {shareError && <Alert severity="error" sx={{ mt: 2 }}>{shareError}</Alert>}
+          {shareLoading ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
+              <CircularProgress size={24} />
+            </Box>
+          ) : fileShares.length === 0 ? (
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+              No active share links for this file.
+            </Typography>
+          ) : (
+            <Stack spacing={2} sx={{ mt: 2 }}>
+              {fileShares.map((share) => (
+                <Box key={share.id}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    label="Share link"
+                    value={buildShareUrl(share.token)}
+                    InputProps={{ readOnly: true }}
+                  />
+                  <Stack direction="row" spacing={1} justifyContent="flex-end" sx={{ mt: 0.5 }}>
+                    <Button
+                      size="small"
+                      startIcon={<ContentCopyIcon />}
+                      onClick={() => handleCopyShare(share.token)}
+                    >
+                      Copy link
+                    </Button>
+                    <Button
+                      size="small"
+                      color="error"
+                      startIcon={<DeleteIcon />}
+                      onClick={() => handleRevokeShare(share.id)}
+                      disabled={Boolean(revokingShareId)}
+                    >
+                      {revokingShareId === share.id ? 'Revoking…' : 'Revoke'}
+                    </Button>
+                  </Stack>
+                </Box>
+              ))}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setFileToShare(null)} disabled={shareCreating}>
+            Close
+          </Button>
+          <Button
+            variant="contained"
+            onClick={handleCreateShare}
+            disabled={shareLoading || shareCreating || !fileToShare?.isCloud}
+          >
+            {shareCreating ? 'Creating…' : 'Create link'}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={cloudDialogOpen}
