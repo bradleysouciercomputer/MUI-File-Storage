@@ -112,3 +112,69 @@ export async function downloadCloudFile(file) {
   if (error) throw error;
   return data;
 }
+
+function createShareToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let binary = '';
+  bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+  return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
+}
+
+export async function listCloudFileShares(fileId) {
+  const { data, error } = await supabase
+    .from('file_shares')
+    .select('id, token, created_at')
+    .eq('file_id', fileId)
+    .order('created_at', { ascending: false });
+
+  if (error) throw error;
+  return (data || []).map((share) => ({
+    id: share.id,
+    token: share.token,
+    createdAt: new Date(share.created_at).getTime(),
+  }));
+}
+
+export async function createCloudFileShare(fileId, ownerId) {
+  const token = createShareToken();
+  const { data, error } = await supabase
+    .from('file_shares')
+    .insert({
+      owner_id: ownerId,
+      file_id: fileId,
+      token,
+    })
+    .select('id, token, created_at')
+    .single();
+
+  if (error) throw error;
+  return {
+    id: data.id,
+    token: data.token,
+    createdAt: new Date(data.created_at).getTime(),
+  };
+}
+
+export async function revokeCloudFileShare(shareId) {
+  const { error } = await supabase
+    .from('file_shares')
+    .delete()
+    .eq('id', shareId);
+
+  if (error) throw error;
+}
+
+export async function getSharedCloudFile(token) {
+  const { data, error } = await supabase.functions.invoke('get-shared-file', {
+    body: { token },
+  });
+
+  if (error) {
+    throw new Error('This share link is invalid, revoked, or temporarily unavailable.');
+  }
+  if (!data?.file?.name || !data?.signedUrl) {
+    throw new Error('This share link is invalid, revoked, or temporarily unavailable.');
+  }
+
+  return data;
+}
