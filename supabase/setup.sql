@@ -84,3 +84,48 @@ create policy "User files delete own"
     bucket_id = 'user-files'
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
+
+-- Share links are unguessable bearer links. Only the owning user can list,
+-- create, or revoke their shares. Anonymous users cannot query this table.
+create table if not exists public.file_shares (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users (id) on delete cascade,
+  file_id uuid not null references public.user_files (id) on delete cascade,
+  token text not null unique check (char_length(token) = 43),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists file_shares_file_created_idx
+  on public.file_shares (file_id, created_at desc);
+
+alter table public.file_shares enable row level security;
+
+revoke all privileges on table public.user_files, public.file_shares from anon;
+revoke truncate, references, trigger
+  on table public.user_files, public.file_shares
+  from authenticated;
+
+grant select, insert, update, delete on table public.user_files to authenticated;
+grant select, insert, delete on table public.file_shares to authenticated;
+
+drop policy if exists "Users can view their own file shares" on public.file_shares;
+create policy "Users can view their own file shares"
+  on public.file_shares for select to authenticated
+  using ((select auth.uid()) = owner_id);
+
+drop policy if exists "Users can create shares for their own files" on public.file_shares;
+create policy "Users can create shares for their own files"
+  on public.file_shares for insert to authenticated
+  with check (
+    (select auth.uid()) = owner_id
+    and exists (
+      select 1 from public.user_files
+      where user_files.id = file_shares.file_id
+        and user_files.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can revoke their own file shares" on public.file_shares;
+create policy "Users can revoke their own file shares"
+  on public.file_shares for delete to authenticated
+  using ((select auth.uid()) = owner_id);
