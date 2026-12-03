@@ -13,6 +13,8 @@ A simple file storage app built with the official [MUI Material UI](https://mui.
 - Create a cloud account with email and password
 - Access cloud files on other devices after signing in
 - Import files from the currently selected local profile into cloud storage
+- Create share links for cloud files and revoke them at any time
+- Let recipients download shared files without creating an account
 - Light and dark themes
 
 ## Local storage
@@ -27,6 +29,12 @@ Cloud accounts use Supabase Auth, Supabase Storage, and the `public.user_files` 
 
 The current bucket limit is **50 MB per file**. Cloud uploads larger than this are rejected by the app.
 
+### Sharing
+
+Use the Share action on a cloud file to create a private share link. Anyone with the link can download that one file without signing in. Links do not expire automatically, but the owner can revoke them from the Share dialog.
+
+Shared files are resolved by the `get-shared-file` Edge Function. The function validates the link against the private `file_shares` table and issues a short-lived signed URL for the private Storage object. A signed URL that was already issued can remain usable for up to one hour after its share link is revoked; new visits to a revoked link are denied. Local-only files must be imported into Cloud before they can be shared.
+
 ### Authentication redirect setup
 
 In Supabase Dashboard, open **Authentication → URL Configuration** and set:
@@ -38,7 +46,7 @@ This lets email-confirmation links return to the GitHub Pages app. For local dev
 
 ### Supabase schema
 
-The production Supabase project is already provisioned. The schema and private Storage policies are documented in `supabase/setup.sql`.
+The production Supabase project is already provisioned. The metadata schema, sharing table, grants, and private Storage policies are documented in `supabase/setup.sql`. The deployed Edge Function source is in `supabase/functions/get-shared-file/index.ts`.
 
 The app uses the project's public publishable key in `src/lib/cloudFiles.js`. This key is designed for browser use; never put a Supabase secret or service-role key in frontend code. Access control is enforced by RLS and Storage policies.
 
