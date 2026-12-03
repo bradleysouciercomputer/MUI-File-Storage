@@ -129,3 +129,8 @@ drop policy if exists "Users can revoke their own file shares" on public.file_sh
 create policy "Users can revoke their own file shares"
   on public.file_shares for delete to authenticated
   using ((select auth.uid()) = owner_id);
+
+-- The Edge Function uses the server-side service_role client to resolve
+-- an unguessable share token and mint a signed URL. It needs read-only
+-- access to these two metadata tables; anon receives no table privileges.
+grant select on table public.user_files, public.file_shares to service_role;
