@@ -48,6 +48,7 @@ import { createTheme, ThemeProvider } from '@mui/material/styles';
 import {
   downloadCloudFile,
   getSharedCloudFile,
+  downloadSharedCloudFile,
   listCloudFileShares,
   createCloudFileShare,
   revokeCloudFileShare,
@@ -443,6 +444,8 @@ function App() {
     new URLSearchParams(window.location.search).get('share'),
   ));
   const [sharedResourceError, setSharedResourceError] = useState('');
+  const [sharedDownloadLoading, setSharedDownloadLoading] = useState(false);
+  const [sharedDownloadError, setSharedDownloadError] = useState('');
   const [fileToShare, setFileToShare] = useState(null);
   const [fileShares, setFileShares] = useState([]);
   const [shareLoading, setShareLoading] = useState(false);
@@ -1355,6 +1358,27 @@ function App() {
     }
   };
 
+  const handleSharedDownload = async () => {
+    if (!sharedToken || !sharedResource || sharedDownloadLoading) return;
+    setSharedDownloadLoading(true);
+    setSharedDownloadError('');
+    try {
+      const blob = await downloadSharedCloudFile(sharedToken);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = sharedResource.file.name || 'download';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setSharedDownloadError(error.message || 'Could not download this shared file.');
+    } finally {
+      setSharedDownloadLoading(false);
+    }
+  };
+
   const handleDownload = async (file) => {
     try {
       const blob = file.isCloud ? await downloadCloudFile(file) : file.blob;
@@ -1402,16 +1426,15 @@ function App() {
                   </Typography>
                 </Box>
                 <Button
-                  component="a"
-                  href={sharedResource.downloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
                   variant="contained"
-                  startIcon={<DownloadIcon />}
+                  startIcon={sharedDownloadLoading ? <CircularProgress size={18} color="inherit" /> : <DownloadIcon />}
+                  onClick={handleSharedDownload}
+                  disabled={sharedDownloadLoading}
                   sx={{ alignSelf: 'flex-start' }}
                 >
-                  Download file
+                  {sharedDownloadLoading ? 'Preparing download…' : 'Download file'}
                 </Button>
+                {sharedDownloadError && <Alert severity="error">{sharedDownloadError}</Alert>}
                 <Typography variant="body2" color="text.secondary">
                   This link provides access to this file only. The owner can revoke access at any time.
                 </Typography>
