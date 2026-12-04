@@ -19,6 +19,7 @@ import {
   ListItemButton,
   ListItemIcon,
   ListItemText,
+  MenuItem,
   Snackbar,
   Stack,
   TextField,
@@ -34,6 +35,9 @@ import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
 import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
+import AdminPanelSettingsOutlinedIcon from '@mui/icons-material/AdminPanelSettingsOutlined';
+import BlockOutlinedIcon from '@mui/icons-material/BlockOutlined';
 import ShareOutlinedIcon from '@mui/icons-material/ShareOutlined';
 import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import DeleteIcon from '@mui/icons-material/Delete';
@@ -47,6 +51,11 @@ import {
   listCloudFileShares,
   createCloudFileShare,
   revokeCloudFileShare,
+  submitCloudFileReport,
+  checkModerationAccess,
+  listBlockedCloudFileIds,
+  listModerationReports,
+  reviewModerationReport,
   deleteCloudFile,
   listCloudFiles,
   renameCloudFile,
@@ -348,6 +357,18 @@ function App() {
   const [shareCreating, setShareCreating] = useState(false);
   const [revokingShareId, setRevokingShareId] = useState('');
   const [shareError, setShareError] = useState('');
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const [reportCategory, setReportCategory] = useState('malware');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportError, setReportError] = useState('');
+  const [reportSubmitting, setReportSubmitting] = useState(false);
+  const [reportSubmitted, setReportSubmitted] = useState(false);
+  const [isModerator, setIsModerator] = useState(false);
+  const [moderationDialogOpen, setModerationDialogOpen] = useState(false);
+  const [moderationReports, setModerationReports] = useState([]);
+  const [moderationLoading, setModerationLoading] = useState(false);
+  const [moderationError, setModerationError] = useState('');
+  const [moderationActionId, setModerationActionId] = useState('');
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [profiles, setProfiles] = useState([DEFAULT_PROFILE]);
@@ -428,6 +449,26 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (!cloudAuthReady || !cloudUser) {
+      setIsModerator(false);
+      return undefined;
+    }
+
+    let active = true;
+    checkModerationAccess()
+      .then((allowed) => {
+        if (active) setIsModerator(allowed);
+      })
+      .catch(() => {
+        if (active) setIsModerator(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [cloudAuthReady, cloudUser?.id]);
+
+  useEffect(() => {
     if (!sharedToken) return undefined;
 
     let active = true;
@@ -481,8 +522,19 @@ function App() {
     setStorageError('');
 
     listCloudFiles()
-      .then((cloudFiles) => {
-        if (active) setFiles(cloudFiles);
+      .then(async (cloudFiles) => {
+        let blockedFileIds = [];
+        try {
+          blockedFileIds = await listBlockedCloudFileIds();
+        } catch {
+          // A temporary moderation-service issue should not hide cloud files.
+        }
+        if (active) {
+          setFiles(cloudFiles.map((file) => ({
+            ...file,
+            sharingBlocked: blockedFileIds.includes(file.id),
+          })));
+        }
       })
       .catch((error) => {
         if (active) setStorageError(error.message || 'Could not load cloud files.');
@@ -532,6 +584,10 @@ function App() {
   };
 
   const openShareDialog = async (file) => {
+    if (file.sharingBlocked) {
+      showMessage('Sharing for this file has been disabled by a moderator.', 'error');
+      return;
+    }
     if (!file.isCloud) {
       showMessage('Switch to Cloud and import this file before sharing it.', 'info');
       return;
@@ -551,7 +607,7 @@ function App() {
   };
 
   const handleCreateShare = async () => {
-    if (!fileToShare || !cloudUser || !fileToShare.isCloud) return;
+    if (!fileToShare || !cloudUser || !fileToShare.isCloud || fileToShare.sharingBlocked) return;
 
     setShareCreating(true);
     setShareError('');
@@ -586,6 +642,60 @@ function App() {
       setShareError(error.message || 'Could not revoke this share link.');
     } finally {
       setRevokingShareId('');
+    }
+  };
+
+  const handleSubmitSharedReport = async () => {
+    setReportSubmitting(true);
+    setReportError('');
+    try {
+      await submitCloudFileReport(sharedToken, reportCategory, reportDetails);
+      setReportSubmitted(true);
+      setReportDialogOpen(false);
+      setReportDetails('');
+    } catch (error) {
+      setReportError(error.message || 'Could not submit this report.');
+    } finally {
+      setReportSubmitting(false);
+    }
+  };
+
+  const handleOpenModeration = async () => {
+    setModerationDialogOpen(true);
+    setModerationLoading(true);
+    setModerationError('');
+    try {
+      setModerationReports(await listModerationReports());
+    } catch (error) {
+      setModerationError(error.message || 'Could not load reports.');
+    } finally {
+      setModerationLoading(false);
+    }
+  };
+
+  const handleReviewReport = async (report, decision) => {
+    setModerationActionId(report.id);
+    setModerationError('');
+    try {
+      await reviewModerationReport(report.id, decision);
+      const nextStatus = decision === 'block' ? 'actioned' : 'dismissed';
+      setModerationReports((current) => current.map((item) => (
+        item.id === report.id
+          ? { ...item, status: nextStatus, reviewed_at: new Date().toISOString() }
+          : item
+      )));
+      if (decision === 'block') {
+        setFiles((current) => current.map((file) => (
+          file.id === report.file_id ? { ...file, sharingBlocked: true } : file
+        )));
+        showMessage('File blocked from sharing. Existing signed download links may work until they expire.');
+      } else {
+        showMessage('Report dismissed');
+      }
+    } catch (error) {
+      setModerationError(error.message || 'Could not apply this moderation action.');
+    } finally {
+      setModerationActionId('');
     }
   };
 
@@ -1028,11 +1138,82 @@ function App() {
                 <Typography variant="body2" color="text.secondary">
                   This link provides access to this file only. The owner can revoke access at any time.
                 </Typography>
+                {reportSubmitted ? (
+                  <Alert severity="success">Thanks. Your report has been submitted for moderator review.</Alert>
+                ) : (
+                  <Button
+                    color="error"
+                    variant="text"
+                    startIcon={<FlagOutlinedIcon />}
+                    onClick={() => {
+                      setReportCategory('malware');
+                      setReportDetails('');
+                      setReportError('');
+                      setReportDialogOpen(true);
+                    }}
+                    sx={{ alignSelf: 'flex-start' }}
+                  >
+                    Report this file
+                  </Button>
+                )}
               </Stack>
             ) : (
               <Alert severity="error">This share link is unavailable.</Alert>
             )}
           </Container>
+          <Dialog
+            open={reportDialogOpen}
+            onClose={() => !reportSubmitting && setReportDialogOpen(false)}
+            aria-labelledby="report-shared-file-title"
+            fullWidth
+            maxWidth="sm"
+          >
+            <DialogTitle id="report-shared-file-title">Report shared file</DialogTitle>
+            <DialogContent>
+              <DialogContentText>
+                Reports are private. Choose the reason that best describes the issue and include any useful context.
+              </DialogContentText>
+              <Stack spacing={2} sx={{ mt: 2 }}>
+                <TextField
+                  select
+                  fullWidth
+                  label="Reason"
+                  value={reportCategory}
+                  onChange={(event) => setReportCategory(event.target.value)}
+                >
+                  <MenuItem value="malware">Malware or harmful download</MenuItem>
+                  <MenuItem value="illegal">Illegal content</MenuItem>
+                  <MenuItem value="harassment">Harassment or threats</MenuItem>
+                  <MenuItem value="privacy">Personal or private information</MenuItem>
+                  <MenuItem value="sexual">Sexual or exploitative content</MenuItem>
+                  <MenuItem value="spam">Spam or deceptive content</MenuItem>
+                  <MenuItem value="other">Other concern</MenuItem>
+                </TextField>
+                <TextField
+                  fullWidth
+                  multiline
+                  minRows={3}
+                  maxRows={6}
+                  label="Additional details (optional)"
+                  value={reportDetails}
+                  onChange={(event) => setReportDetails(event.target.value.slice(0, 1200))}
+                  helperText={`${reportDetails.length}/1,200 characters`}
+                />
+                {reportError && <Alert severity="error">{reportError}</Alert>}
+              </Stack>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setReportDialogOpen(false)} disabled={reportSubmitting}>Cancel</Button>
+              <Button
+                color="error"
+                variant="contained"
+                onClick={handleSubmitSharedReport}
+                disabled={reportSubmitting}
+              >
+                {reportSubmitting ? 'Submitting…' : 'Submit report'}
+              </Button>
+            </DialogActions>
+          </Dialog>
         </Box>
       </ThemeProvider>
     );
@@ -1100,6 +1281,18 @@ function App() {
                 {cloudUser?.email || 'Cloud account'}
               </Box>
             </Button>
+          )}
+          {isModerator && (
+            <Tooltip title="Review reports">
+              <IconButton
+                color="inherit"
+                size={isMobile ? 'small' : 'medium'}
+                onClick={handleOpenModeration}
+                aria-label="Review shared file reports"
+              >
+                <AdminPanelSettingsOutlinedIcon />
+              </IconButton>
+            </Tooltip>
           )}
           <Tooltip title={mode === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}>
             <IconButton
@@ -1236,12 +1429,12 @@ function App() {
                           <EditIcon />
                         </IconButton>
                       </Tooltip>
-                      <Tooltip title={file.isCloud ? 'Share' : 'Import to Cloud to share'}>
+                      <Tooltip title={file.sharingBlocked ? 'Sharing disabled by moderators' : file.isCloud ? 'Share' : 'Import to Cloud to share'}>
                         <span>
                           <IconButton
                             aria-label={file.isCloud ? `Share ${file.name}` : `Import ${file.name} to Cloud to share`}
                             onClick={() => openShareDialog(file)}
-                            disabled={!file.isCloud}
+                            disabled={!file.isCloud || file.sharingBlocked}
                           >
                             <ShareOutlinedIcon />
                           </IconButton>
@@ -1285,6 +1478,11 @@ function App() {
           <DialogContentText>
             Anyone with a share link can download this file. Links stay active until you revoke them.
           </DialogContentText>
+          {fileToShare?.sharingBlocked && (
+            <Alert severity="warning" sx={{ mt: 2 }}>
+              Sharing for this file has been disabled by a moderator.
+            </Alert>
+          )}
           {shareError && <Alert severity="error" sx={{ mt: 2 }}>{shareError}</Alert>}
           {shareLoading ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
@@ -1335,9 +1533,112 @@ function App() {
           <Button
             variant="contained"
             onClick={handleCreateShare}
-            disabled={shareLoading || shareCreating || !fileToShare?.isCloud}
+            disabled={shareLoading || shareCreating || !fileToShare?.isCloud || fileToShare?.sharingBlocked}
           >
             {shareCreating ? 'Creating…' : 'Create link'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={moderationDialogOpen}
+        onClose={() => !moderationActionId && setModerationDialogOpen(false)}
+        aria-labelledby="moderation-dialog-title"
+        fullWidth
+        maxWidth="md"
+        fullScreen={isMobile}
+      >
+        <DialogTitle id="moderation-dialog-title">Shared file reports</DialogTitle>
+        <DialogContent dividers>
+          <DialogContentText>
+            Review reports submitted by people who received a share link. Blocking a file removes all of its share links; it does not delete the owner’s original file.
+          </DialogContentText>
+          {moderationError && <Alert severity="error" sx={{ mt: 2 }}>{moderationError}</Alert>}
+          {moderationLoading ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', py: 5 }}>
+              <CircularProgress />
+            </Box>
+          ) : moderationReports.length === 0 ? (
+            <Typography color="text.secondary" sx={{ py: 3 }}>
+              No reports have been submitted.
+            </Typography>
+          ) : (
+            <Stack spacing={2} sx={{ mt: 2 }}>
+              {moderationReports.map((report) => (
+                <Box key={report.id} sx={{ pb: 2, borderBottom: 1, borderColor: 'divider' }}>
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={0.75} justifyContent="space-between">
+                    <Typography variant="subtitle1" sx={{ overflowWrap: 'anywhere', fontWeight: 500 }}>
+                      {report.file_name}
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      color={report.status === 'pending' ? 'warning.main' : 'text.secondary'}
+                      sx={{ textTransform: 'capitalize' }}
+                    >
+                      {report.status === 'actioned' ? 'File sharing blocked' : report.status}
+                    </Typography>
+                  </Stack>
+                  <Typography variant="body2" color="text.secondary">
+                    {({
+                      malware: 'Malware or harmful download',
+                      illegal: 'Illegal content',
+                      harassment: 'Harassment or threats',
+                      privacy: 'Personal or private information',
+                      sexual: 'Sexual or exploitative content',
+                      spam: 'Spam or deceptive content',
+                      other: 'Other concern',
+                    })[report.category] || 'Other concern'}
+                    {' · '}
+                    {fileType(report.file_name, report.mime_type)}
+                    {' · '}
+                    {formatBytes(Number(report.file_size) || 0)}
+                    {' · '}
+                    Reported {formatDate(new Date(report.created_at).getTime())}
+                  </Typography>
+                  {report.details && (
+                    <Typography variant="body2" sx={{ mt: 1, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                      {report.details}
+                    </Typography>
+                  )}
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1, overflowWrap: 'anywhere' }}>
+                    File owner ID: {report.owner_id}
+                  </Typography>
+                  {report.status === 'pending' && (
+                    <Stack direction={{ xs: 'column-reverse', sm: 'row' }} spacing={1} justifyContent="flex-end" sx={{ mt: 1.5 }}>
+                      <Button
+                        size="small"
+                        onClick={() => handleReviewReport(report, 'dismiss')}
+                        disabled={Boolean(moderationActionId)}
+                      >
+                        {moderationActionId === report.id ? 'Saving…' : 'Dismiss report'}
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        color="error"
+                        startIcon={<BlockOutlinedIcon />}
+                        onClick={() => handleReviewReport(report, 'block')}
+                        disabled={Boolean(moderationActionId)}
+                      >
+                        {moderationActionId === report.id ? 'Applying…' : 'Block file from sharing'}
+                      </Button>
+                    </Stack>
+                  )}
+                </Box>
+              ))}
+            </Stack>
+          )}
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
+            Existing signed download URLs may remain usable until their one-hour expiration, even after the share links are removed.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setModerationDialogOpen(false)} disabled={Boolean(moderationActionId)}>Close</Button>
+          <Button
+            onClick={handleOpenModeration}
+            disabled={moderationLoading || Boolean(moderationActionId)}
+          >
+            Refresh
           </Button>
         </DialogActions>
       </Dialog>
