@@ -98,6 +98,8 @@ create table if not exists public.file_shares (
 
 create index if not exists file_shares_file_created_idx
   on public.file_shares (file_id, created_at desc);
+create index if not exists file_shares_owner_idx
+  on public.file_shares (owner_id);
 
 alter table public.file_shares enable row level security;
 
@@ -215,7 +217,7 @@ comment on constraint file_reports_file_id_fkey on public.file_reports
   is 'Delete a report with its parent file; reports survive individual share-link revocation.';
 
 comment on constraint file_sharing_blocks_file_id_fkey on public.file_sharing_blocks
-  is 'Remove a file sharing block when its parent file is deleted.'
+  is 'Remove a file sharing block when its parent file is deleted.';
 
 alter table public.file_moderators enable row level security;
 alter table public.file_reports enable row level security;
@@ -244,6 +246,9 @@ create table if not exists public.user_moderation_status (
   updated_by uuid references auth.users (id) on delete set null
 );
 
+create index if not exists user_moderation_status_updated_by_idx
+  on public.user_moderation_status (updated_by);
+
 create table if not exists public.user_moderation_actions (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users (id) on delete cascade,
@@ -263,6 +268,8 @@ create index if not exists user_moderation_actions_user_created_idx
   on public.user_moderation_actions (user_id, created_at desc);
 create index if not exists user_moderation_actions_report_idx
   on public.user_moderation_actions (related_report_id);
+create index if not exists user_moderation_actions_moderator_idx
+  on public.user_moderation_actions (moderator_id);
 
 alter table public.user_moderation_status enable row level security;
 alter table public.user_moderation_actions enable row level security;
@@ -524,3 +531,9 @@ revoke all privileges on table public.moderation_audit_log from public, anon, au
 grant all privileges on table public.moderation_audit_log to service_role;
 comment on table public.moderation_audit_log is
   'Private moderator audit trail for administrative actions that are not represented by user-facing moderation sanctions.';
+
+-- Keep immutable file metadata server-controlled. All cloud deletes go
+-- through delete-cloud-file so Storage and Postgres metadata are cleaned up
+-- together and a retry can safely finish an interrupted cleanup.
+revoke update, delete on table public.user_files from authenticated;
+grant update (name, updated_at) on table public.user_files to authenticated;
