@@ -203,6 +203,23 @@ export async function reviewModerationReport(reportId, decision) {
   return invokeModeration({ action: 'review-report', reportId, decision });
 }
 
+export async function applyModerationAccountAction({
+  userId,
+  actionType,
+  duration,
+  reason,
+  reportId,
+}) {
+  return invokeModeration({
+    action: 'moderate-account',
+    userId,
+    actionType,
+    duration,
+    reason,
+    reportId,
+  });
+}
+
 export async function getSharedCloudFile(token) {
   const { data, error } = await supabase.functions.invoke('get-shared-file', {
     body: { token },
