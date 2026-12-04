@@ -170,7 +170,9 @@ create index if not exists file_reports_status_created_idx
 create index if not exists file_reports_file_idx
   on public.file_reports (file_id);
 
--- Keep reports even if a user deletes a file or revokes its share link.
+-- Report history is retained when an individual share link is revoked,
+-- but all reports are deleted with their parent file. share_id intentionally
+-- has no foreign key to file_shares so link revocation does not erase evidence.
 create table if not exists public.file_sharing_blocks (
   file_id uuid primary key,
   owner_id uuid not null,
@@ -182,6 +184,38 @@ create table if not exists public.file_sharing_blocks (
 
 create index if not exists file_sharing_blocks_owner_idx
   on public.file_sharing_blocks (owner_id, blocked_at desc);
+
+-- Add cascades to file-owned moderation metadata. These checks also make this
+-- setup script safe to run against a project created with the earlier schema.
+do $
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.file_reports'::regclass
+      and conname = 'file_reports_file_id_fkey'
+  ) then
+    alter table public.file_reports
+      add constraint file_reports_file_id_fkey
+      foreign key (file_id) references public.user_files (id) on delete cascade;
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.file_sharing_blocks'::regclass
+      and conname = 'file_sharing_blocks_file_id_fkey'
+  ) then
+    alter table public.file_sharing_blocks
+      add constraint file_sharing_blocks_file_id_fkey
+      foreign key (file_id) references public.user_files (id) on delete cascade;
+  end if;
+end
+$;
+
+comment on constraint file_reports_file_id_fkey on public.file_reports
+  is 'Delete a report with its parent file; reports survive individual share-link revocation.';
+
+comment on constraint file_sharing_blocks_file_id_fkey on public.file_sharing_blocks
+  is 'Remove a file sharing block when its parent file is deleted.'
 
 alter table public.file_moderators enable row level security;
 alter table public.file_reports enable row level security;
