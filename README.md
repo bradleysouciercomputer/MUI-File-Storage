@@ -83,6 +83,23 @@ where user_id = (
 
 Moderators see a review icon in the app after signing in. They can dismiss a report or block the reported file from sharing. Blocking removes all existing share links for that file and prevents new share links from resolving; it does not delete the owner's cloud file. A signed download URL that was issued before the block may remain usable until its one-hour expiry.
 
+**Repeat-offender account moderation**
+
+Each report shows the owner's account email, confirmed violation count, current restrictions, prior moderation history, and a suggested next step. The suggestion is advisory; moderators decide whether to apply it. Reports by themselves never count as violations. A moderator-created warning or sanction is recorded in `user_moderation_actions`.
+
+Available account actions:
+
+- **Warning:** records a confirmed violation without restricting the account.
+- **Sharing suspension:** suspends sharing for 24 hours, 7 days, or 30 days. All existing share links are revoked, and database policies prevent direct API calls from creating new links during the suspension.
+- **Permanent sharing ban:** permanently prevents new shares and revokes existing links. Uploading and using the owner's private files remains available.
+- **Account suspension:** blocks sign-in for 24 hours, 7 days, or 30 days, and RLS/Storage policies also block existing sessions from accessing cloud files. Existing share links are revoked and shared-file resolution checks the suspension status.
+- **Permanent account suspension:** applies the account ban and blocks cloud data access until a moderator lifts the restriction.
+- **Lift all restrictions:** removes account-level sharing or account restrictions. It does not automatically restore old share links; the user must create new ones.
+
+A suspension expires automatically. A moderator can also lift restrictions early. The account history is retained until the Auth user is deleted; deleting the user cascades to their moderation history. A full account suspension does not delete the owner's stored files. It prevents access while the restriction is active. Signed download URLs issued before a restriction can remain usable until their one-hour expiry.
+
+The current moderation status is stored in `user_moderation_status`. Users can read only their own status; the browser cannot edit it. The audit table has no browser-role grants and is accessed only by the server-side moderation function. RLS and Storage policies enforce restrictions independently of the interface, so hiding or bypassing a button does not bypass a sanction.
+
 ### File deletion and related records
 
 Deleting a cloud file removes its Storage object and its `user_files` metadata record. The database automatically cascades that deletion to every matching `file_shares`, `file_reports`, and `file_sharing_blocks` row. A report is not deleted just because one individual share link is revoked; it is retained until its parent file is deleted. Moderator assignments are tied to user accounts, not files, and are removed only when the corresponding Auth user is deleted.
