@@ -2,6 +2,11 @@ import { withSupabase } from "npm:@supabase/server";
 import { corsHeaders } from "npm:@supabase/supabase-js@2.120.0/cors";
 
 const categories = new Set(["malware", "illegal", "harassment", "privacy", "sexual", "spam", "other"]);
+const durations: Record<string, number> = { "24h": 24, "7d": 168, "30d": 720 };
+const violationTypes = new Set([
+  "warning", "sharing_suspension", "sharing_ban",
+  "account_suspension", "account_ban",
+]);
 const json = (body: Record<string, unknown>, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -21,6 +26,21 @@ async function moderator(user: any, ctx: any) {
     .from("file_moderators").select("user_id").eq("user_id", user.id).maybeSingle();
   if (error) throw error;
   return Boolean(data);
+}
+
+function recommendedAction(count: number) {
+  if (count <= 0) return "warning";
+  if (count === 1) return "sharing_suspension_24h";
+  if (count === 2) return "sharing_suspension_7d";
+  if (count === 3) return "sharing_suspension_30d";
+  if (count === 4) return "sharing_ban";
+  if (count === 5) return "account_suspension_7d";
+  return "account_ban";
+}
+
+function laterDate(currentValue: string | null | undefined, next: Date) {
+  const current = currentValue ? new Date(currentValue) : null;
+  return current && current.getTime() > next.getTime() ? current : next;
 }
 
 Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
@@ -74,16 +94,55 @@ Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
       return json({ blockedFileIds: (data || []).map((row: { file_id: string }) => row.file_id) });
     }
 
-    if (action === "list-reports" || action === "review-report") {
+    if (action === "list-reports" || action === "review-report" || action === "moderate-account") {
       if (!(await moderator(user, ctx))) return json({ error: "You do not have moderator access." }, 403);
     }
 
     if (action === "list-reports") {
-      const { data, error } = await ctx.supabaseAdmin.from("file_reports")
+      const { data: reports, error } = await ctx.supabaseAdmin.from("file_reports")
         .select("id, file_id, owner_id, file_name, file_size, mime_type, category, details, status, created_at, reviewed_at, reviewed_by, moderator_notes")
         .order("created_at", { ascending: false }).limit(200);
       if (error) throw error;
-      return json({ reports: data || [] });
+
+      const ownerIds = [...new Set((reports || []).map((row: any) => row.owner_id).filter(Boolean))];
+      if (!ownerIds.length) return json({ reports: [] });
+
+      const [statusResult, actionResult] = await Promise.all([
+        ctx.supabaseAdmin.from("user_moderation_status").select("*").in("user_id", ownerIds),
+        ctx.supabaseAdmin.from("user_moderation_actions")
+          .select("id, user_id, action_type, duration, ends_at, reason, related_report_id, moderator_id, created_at")
+          .in("user_id", ownerIds).order("created_at", { ascending: false }).limit(500),
+      ]);
+      if (statusResult.error) throw statusResult.error;
+      if (actionResult.error) throw actionResult.error;
+
+      const emailEntries = await Promise.all(ownerIds.map(async (id: string) => {
+        const { data } = await ctx.supabaseAdmin.auth.admin.getUserById(id);
+        return [id, data?.user?.email || "Unknown or deleted account"];
+      }));
+      const emails = new Map(emailEntries as [string, string][]);
+      const statuses = new Map((statusResult.data || []).map((row: any) => [row.user_id, row]));
+      const actionsByOwner = new Map<string, any[]>();
+      for (const entry of actionResult.data || []) {
+        const current = actionsByOwner.get(entry.user_id) || [];
+        current.push(entry);
+        actionsByOwner.set(entry.user_id, current);
+      }
+
+      return json({
+        reports: (reports || []).map((report: any) => {
+          const history = actionsByOwner.get(report.owner_id) || [];
+          const confirmed = history.filter((entry) => violationTypes.has(entry.action_type)).length;
+          return {
+            ...report,
+            owner_email: emails.get(report.owner_id) || "Unknown or deleted account",
+            account_status: statuses.get(report.owner_id) || null,
+            moderation_history: history,
+            confirmed_violations: confirmed,
+            recommended_action: recommendedAction(confirmed),
+          };
+        }),
+      });
     }
 
     if (action === "review-report") {
@@ -105,17 +164,144 @@ Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
         }, { onConflict: "file_id" });
         if (error) throw error;
         const { error: revokeError } = await ctx.supabaseAdmin.from("file_shares").delete().eq("file_id", report.file_id);
-        if (revokeError) console.error("Could not clean up existing share rows:", revokeError.message);
+        if (revokeError) throw revokeError;
       }
 
       const { data: updated, error } = await ctx.supabaseAdmin.from("file_reports")
-        .update({ status: decision === "block" ? "actioned" : "dismissed", reviewed_at: new Date().toISOString(), reviewed_by: user.id })
+        .update({
+          status: decision === "block" ? "actioned" : "dismissed",
+          reviewed_at: new Date().toISOString(), reviewed_by: user.id,
+          moderator_notes: decision === "block" ? "File blocked from sharing." : "Report dismissed.",
+        })
         .eq("id", id).eq("status", "pending").select("id, status, reviewed_at").maybeSingle();
       if (error || !updated) {
         console.error("Report status update failed:", error?.message);
         return json({ error: "The moderation action was applied, but the report status could not be updated." }, 500);
       }
       return json({ report: updated });
+    }
+
+    if (action === "moderate-account") {
+      const targetId = typeof body?.userId === "string" ? body.userId : "";
+      const actionType = typeof body?.actionType === "string" ? body.actionType : "";
+      const duration = typeof body?.duration === "string" ? body.duration : "";
+      const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
+      const reportId = typeof body?.reportId === "string" ? body.reportId : null;
+
+      if (!/^[0-9a-f-]{36}$/i.test(targetId)) return json({ error: "Choose a valid account." }, 400);
+      if (!["warning", "sharing_suspension", "sharing_ban", "account_suspension", "account_ban", "restriction_lifted"].includes(actionType)) {
+        return json({ error: "Choose a valid account moderation action." }, 400);
+      }
+      if (reason.length < 1 || reason.length > 1200) return json({ error: "Enter a reason of 1,200 characters or fewer." }, 400);
+      if (["sharing_suspension", "account_suspension"].includes(actionType) && !durations[duration]) {
+        return json({ error: "Choose a valid suspension length." }, 400);
+      }
+      if (reportId && !/^[0-9a-f-]{36}$/i.test(reportId)) return json({ error: "Choose a valid report." }, 400);
+      if (targetId === user.id) return json({ error: "Moderators cannot apply account actions to themselves." }, 400);
+      if (await moderator({ id: targetId }, ctx)) return json({ error: "Moderator accounts are protected from account sanctions." }, 409);
+
+      const { data: targetData, error: targetError } = await ctx.supabaseAdmin.auth.admin.getUserById(targetId);
+      if (targetError || !targetData?.user) return json({ error: "This account no longer exists." }, 404);
+      if (reportId) {
+        const { data: report, error: reportError } = await ctx.supabaseAdmin.from("file_reports")
+          .select("id, owner_id").eq("id", reportId).maybeSingle();
+        if (reportError) throw reportError;
+        if (!report || report.owner_id !== targetId) return json({ error: "The selected report does not belong to this account." }, 400);
+      }
+
+      const { data: current, error: currentError } = await ctx.supabaseAdmin.from("user_moderation_status")
+        .select("*").eq("user_id", targetId).maybeSingle();
+      if (currentError) throw currentError;
+
+      const now = new Date();
+      const nowIso = now.toISOString();
+      let endsAt: string | null = null;
+      let loggedDuration = "";
+      let revokedShareCount = 0;
+
+      if (actionType === "restriction_lifted") {
+        const hadAccountRestriction = Boolean(current?.account_banned_at || current?.account_suspended_until);
+        if (hadAccountRestriction) {
+          const { error } = await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: "none" });
+          if (error) throw error;
+        }
+        if (current) {
+          const { error } = await ctx.supabaseAdmin.from("user_moderation_status").delete().eq("user_id", targetId);
+          if (error) throw error;
+        }
+      } else if (actionType !== "warning") {
+        const patch: Record<string, unknown> = {
+          user_id: targetId, status_reason: reason, updated_at: nowIso, updated_by: user.id,
+        };
+
+        if (actionType === "sharing_suspension") {
+          if (current?.sharing_banned_at) return json({ error: "This account already has a permanent sharing ban. Lift it before applying a suspension." }, 409);
+          const candidate = new Date(now.getTime() + durations[duration] * 3600000);
+          const end = laterDate(current?.sharing_suspended_until, candidate);
+          endsAt = end.toISOString();
+          loggedDuration = duration;
+          patch.sharing_suspended_until = endsAt;
+        } else if (actionType === "sharing_ban") {
+          patch.sharing_banned_at = nowIso;
+          patch.sharing_suspended_until = null;
+        } else if (actionType === "account_suspension") {
+          if (current?.account_banned_at) return json({ error: "This account already has a permanent account ban. Lift it before applying a suspension." }, 409);
+          const candidate = new Date(now.getTime() + durations[duration] * 3600000);
+          const end = laterDate(current?.account_suspended_until, candidate);
+          endsAt = end.toISOString();
+          const banHours = Math.max(1, Math.ceil((end.getTime() - now.getTime()) / 3600000));
+          loggedDuration = duration;
+          const { error } = await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: `${banHours}h` });
+          if (error) throw error;
+          patch.account_suspended_until = endsAt;
+        } else if (actionType === "account_ban") {
+          patch.account_banned_at = nowIso;
+          patch.account_suspended_until = null;
+          loggedDuration = "Permanent";
+          const { error } = await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: "876000h" });
+          if (error) throw error;
+        }
+
+        const { error: statusError } = await ctx.supabaseAdmin.from("user_moderation_status").upsert(patch, { onConflict: "user_id" });
+        if (statusError) {
+          if (actionType === "account_suspension" || actionType === "account_ban") {
+            await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: "none" });
+          }
+          throw statusError;
+        }
+
+        if (["sharing_suspension", "sharing_ban", "account_suspension", "account_ban"].includes(actionType)) {
+          const { data: removed, error } = await ctx.supabaseAdmin.from("file_shares")
+            .delete().eq("owner_id", targetId).select("id");
+          if (error) throw error;
+          revokedShareCount = (removed || []).length;
+        }
+      } else {
+        loggedDuration = "Recorded warning";
+      }
+
+      const { data: logged, error: logError } = await ctx.supabaseAdmin.from("user_moderation_actions")
+        .insert({
+          user_id: targetId, action_type: actionType, duration: loggedDuration, ends_at: endsAt,
+          reason, related_report_id: reportId, moderator_id: user.id,
+        })
+        .select("id, user_id, action_type, duration, ends_at, reason, related_report_id, moderator_id, created_at")
+        .single();
+      if (logError) {
+        console.error("Moderation state changed but audit entry failed:", logError.message);
+        return json({ error: "The restriction was applied, but its audit entry could not be saved. Contact another moderator before applying another action." }, 500);
+      }
+
+      if (reportId) {
+        const { error } = await ctx.supabaseAdmin.from("file_reports")
+          .update({
+            status: "actioned", reviewed_at: nowIso, reviewed_by: user.id,
+            moderator_notes: reason,
+          }).eq("id", reportId).eq("status", "pending");
+        if (error) console.error("Could not update linked report status:", error.message);
+      }
+
+      return json({ moderationAction: logged, revokedShareCount });
     }
 
     return json({ error: "Unknown action." }, 400);
