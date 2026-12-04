@@ -164,6 +164,45 @@ export async function revokeCloudFileShare(shareId) {
   if (error) throw error;
 }
 
+async function invokeModeration(body) {
+  const { data, error } = await supabase.functions.invoke('moderate-shares', { body });
+  if (error) {
+    let message = error.message || 'The moderation service is unavailable.';
+    try {
+      const response = await error.context?.json?.();
+      if (response?.error) message = response.error;
+    } catch {
+      // Use the SDK error when the response body cannot be read.
+    }
+    throw new Error(message);
+  }
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
+
+export async function submitCloudFileReport(token, category, details) {
+  return invokeModeration({ action: 'submit-report', token, category, details });
+}
+
+export async function checkModerationAccess() {
+  const result = await invokeModeration({ action: 'check-admin' });
+  return Boolean(result.isModerator);
+}
+
+export async function listBlockedCloudFileIds() {
+  const result = await invokeModeration({ action: 'list-my-blocks' });
+  return Array.isArray(result.blockedFileIds) ? result.blockedFileIds : [];
+}
+
+export async function listModerationReports() {
+  const result = await invokeModeration({ action: 'list-reports' });
+  return Array.isArray(result.reports) ? result.reports : [];
+}
+
+export async function reviewModerationReport(reportId, decision) {
+  return invokeModeration({ action: 'review-report', reportId, decision });
+}
+
 export async function getSharedCloudFile(token) {
   const { data, error } = await supabase.functions.invoke('get-shared-file', {
     body: { token },
