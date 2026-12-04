@@ -56,6 +56,7 @@ import {
   listBlockedCloudFileIds,
   listModerationReports,
   reviewModerationReport,
+  applyModerationAccountAction,
   deleteCloudFile,
   listCloudFiles,
   renameCloudFile,
@@ -242,6 +243,55 @@ function formatDate(timestamp) {
   }).format(new Date(timestamp));
 }
 
+function moderationActionLabel(actionType, duration = '') {
+  const labels = {
+    warning: 'Warning',
+    sharing_suspension: `Sharing suspended${duration ? ` (${duration})` : ''}`,
+    sharing_ban: 'Permanent sharing ban',
+    account_suspension: `Account suspended${duration ? ` (${duration})` : ''}`,
+    account_ban: 'Permanent account ban',
+    restriction_lifted: 'Restrictions lifted',
+  };
+  return labels[actionType] || 'Moderation action';
+}
+
+function moderationStatusLabel(status) {
+  if (!status) return 'No active restrictions';
+  const now = Date.now();
+  if (status.account_banned_at) return 'Account permanently suspended';
+  if (status.account_suspended_until && new Date(status.account_suspended_until).getTime() > now) {
+    return `Account suspended until ${formatDate(new Date(status.account_suspended_until).getTime())}`;
+  }
+  if (status.sharing_banned_at) return 'Sharing permanently disabled';
+  if (status.sharing_suspended_until && new Date(status.sharing_suspended_until).getTime() > now) {
+    return `Sharing suspended until ${formatDate(new Date(status.sharing_suspended_until).getTime())}`;
+  }
+  return 'No active restrictions';
+}
+
+function suggestedModerationLabel(suggestion) {
+  const labels = {
+    warning: 'Warning',
+    sharing_suspension_24h: '24-hour sharing suspension',
+    sharing_suspension_7d: '7-day sharing suspension',
+    sharing_suspension_30d: '30-day sharing suspension',
+    sharing_ban: 'Permanent sharing ban',
+    account_suspension_7d: '7-day account suspension',
+    account_ban: 'Permanent account suspension',
+  };
+  return labels[suggestion] || 'Review account history';
+}
+
+function suggestedModerationSelection(suggestion) {
+  if (suggestion?.startsWith('sharing_suspension_')) {
+    return { action: 'sharing_suspension', duration: suggestion.replace('sharing_suspension_', '') };
+  }
+  if (suggestion?.startsWith('account_suspension_')) {
+    return { action: 'account_suspension', duration: suggestion.replace('account_suspension_', '') };
+  }
+  return { action: suggestion === 'sharing_ban' || suggestion === 'account_ban' ? suggestion : 'warning', duration: '24h' };
+}
+
 function fileType(name, mimeType) {
   if (mimeType) {
     const readableType = mimeType.split('/').pop()?.replace('vnd.', '').replaceAll('-', ' ');
@@ -369,6 +419,12 @@ function App() {
   const [moderationLoading, setModerationLoading] = useState(false);
   const [moderationError, setModerationError] = useState('');
   const [moderationActionId, setModerationActionId] = useState('');
+  const [moderatingReport, setModeratingReport] = useState(null);
+  const [accountModerationAction, setAccountModerationAction] = useState('warning');
+  const [accountModerationDuration, setAccountModerationDuration] = useState('24h');
+  const [accountModerationReason, setAccountModerationReason] = useState('');
+  const [accountModerationError, setAccountModerationError] = useState('');
+  const [accountModerationBusy, setAccountModerationBusy] = useState(false);
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [profiles, setProfiles] = useState([DEFAULT_PROFILE]);
@@ -696,6 +752,53 @@ function App() {
       setModerationError(error.message || 'Could not apply this moderation action.');
     } finally {
       setModerationActionId('');
+    }
+  };
+
+  const handleOpenAccountModeration = (report) => {
+    const suggestion = suggestedModerationSelection(report.recommended_action);
+    setModeratingReport(report);
+    setAccountModerationAction(suggestion.action);
+    setAccountModerationDuration(suggestion.duration);
+    setAccountModerationReason('');
+    setAccountModerationError('');
+  };
+
+  const handleApplyAccountModeration = async () => {
+    if (!moderatingReport) return;
+    if (!accountModerationReason.trim()) {
+      setAccountModerationError('Enter a reason for this moderation action.');
+      return;
+    }
+
+    setAccountModerationBusy(true);
+    setAccountModerationError('');
+    try {
+      const result = await applyModerationAccountAction({
+        userId: moderatingReport.owner_id,
+        actionType: accountModerationAction,
+        duration: ['sharing_suspension', 'account_suspension'].includes(accountModerationAction)
+          ? accountModerationDuration
+          : '',
+        reason: accountModerationReason.trim(),
+        reportId: moderatingReport.id,
+      });
+      const refreshedReports = await listModerationReports();
+      setModerationReports(refreshedReports);
+      setModeratingReport(null);
+
+      if (accountModerationAction === 'warning') {
+        showMessage('Warning recorded in the account history');
+      } else if (accountModerationAction === 'restriction_lifted') {
+        showMessage('Account restrictions lifted');
+      } else {
+        const count = Number(result?.revokedShareCount) || 0;
+        showMessage(`${moderationActionLabel(accountModerationAction, accountModerationDuration)} applied. ${count} existing share link(s) revoked.`);
+      }
+    } catch (error) {
+      setAccountModerationError(error.message || 'Could not apply this account action.');
+    } finally {
+      setAccountModerationBusy(false);
     }
   };
 
@@ -1575,7 +1678,7 @@ function App() {
                       color={report.status === 'pending' ? 'warning.main' : 'text.secondary'}
                       sx={{ textTransform: 'capitalize' }}
                     >
-                      {report.status === 'actioned' ? 'File sharing blocked' : report.status}
+                      {report.status === 'actioned' ? 'Action taken' : report.status}
                     </Typography>
                   </Stack>
                   <Typography variant="body2" color="text.secondary">
@@ -1601,7 +1704,15 @@ function App() {
                     </Typography>
                   )}
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1, overflowWrap: 'anywhere' }}>
-                    File owner ID: {report.owner_id}
+                    Owner: {report.owner_email || 'Unknown account'} · {report.owner_id}
+                  </Typography>
+                  <Typography variant="body2" sx={{ mt: 0.75 }}>
+                    Confirmed violations: {report.confirmed_violations || 0}
+                    {' · '}
+                    Suggested next step: {suggestedModerationLabel(report.recommended_action)}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+                    Current account status: {moderationStatusLabel(report.account_status)}
                   </Typography>
                   {report.status === 'pending' && (
                     <Stack direction={{ xs: 'column-reverse', sm: 'row' }} spacing={1} justifyContent="flex-end" sx={{ mt: 1.5 }}>
@@ -1624,6 +1735,15 @@ function App() {
                       </Button>
                     </Stack>
                   )}
+                  <Stack direction="row" justifyContent="flex-end" sx={{ mt: 1 }}>
+                    <Button
+                      size="small"
+                      onClick={() => handleOpenAccountModeration(report)}
+                      disabled={Boolean(moderationActionId)}
+                    >
+                      Moderate account
+                    </Button>
+                  </Stack>
                 </Box>
               ))}
             </Stack>
@@ -1639,6 +1759,126 @@ function App() {
             disabled={moderationLoading || Boolean(moderationActionId)}
           >
             Refresh
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(moderatingReport)}
+        onClose={() => !accountModerationBusy && setModeratingReport(null)}
+        aria-labelledby="account-moderation-dialog-title"
+        fullWidth
+        maxWidth="sm"
+        fullScreen={isMobile}
+      >
+        <DialogTitle id="account-moderation-dialog-title">Moderate account</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="text.secondary">
+            {moderatingReport?.owner_email || 'Unknown account'}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere', mt: 0.5 }}>
+            {moderatingReport?.owner_id}
+          </Typography>
+          <Typography variant="body2" sx={{ mt: 1 }}>
+            Confirmed violations: {moderatingReport?.confirmed_violations || 0}
+            {' · '}
+            Suggested next step: {suggestedModerationLabel(moderatingReport?.recommended_action)}
+          </Typography>
+          <Alert severity={moderationStatusLabel(moderatingReport?.account_status) === 'No active restrictions' ? 'info' : 'warning'} sx={{ mt: 1.5 }}>
+            {moderationStatusLabel(moderatingReport?.account_status)}
+          </Alert>
+          <Typography variant="subtitle2" sx={{ mt: 2, mb: 1 }}>
+            Moderation history
+          </Typography>
+          {moderatingReport?.moderation_history?.length ? (
+            <Stack spacing={1} sx={{ mb: 2 }}>
+              {moderatingReport.moderation_history.slice(0, 12).map((entry) => (
+                <Box key={entry.id} sx={{ pb: 1, borderBottom: 1, borderColor: 'divider' }}>
+                  <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                    {moderationActionLabel(entry.action_type, entry.duration)}
+                    {' · '}
+                    {formatDate(new Date(entry.created_at).getTime())}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {entry.reason}
+                  </Typography>
+                  {entry.ends_at && (
+                    <Typography variant="caption" color="text.secondary">
+                      Ends {formatDate(new Date(entry.ends_at).getTime())}
+                    </Typography>
+                  )}
+                </Box>
+              ))}
+            </Stack>
+          ) : (
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+              No previous moderation actions.
+            </Typography>
+          )}
+          <Divider sx={{ my: 2 }} />
+          <Typography variant="subtitle2" sx={{ mb: 1 }}>
+            New action
+          </Typography>
+          <TextField
+            select
+            fullWidth
+            size="small"
+            label="Action"
+            value={accountModerationAction}
+            onChange={(event) => setAccountModerationAction(event.target.value)}
+            disabled={accountModerationBusy}
+            sx={{ mb: 2 }}
+          >
+            <MenuItem value="warning">Issue warning</MenuItem>
+            <MenuItem value="sharing_suspension">Suspend file sharing</MenuItem>
+            <MenuItem value="sharing_ban">Permanently ban file sharing</MenuItem>
+            <MenuItem value="account_suspension">Suspend account</MenuItem>
+            <MenuItem value="account_ban">Permanently suspend account</MenuItem>
+            <MenuItem value="restriction_lifted">Lift all restrictions</MenuItem>
+          </TextField>
+          {['sharing_suspension', 'account_suspension'].includes(accountModerationAction) && (
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Duration"
+              value={accountModerationDuration}
+              onChange={(event) => setAccountModerationDuration(event.target.value)}
+              disabled={accountModerationBusy}
+              sx={{ mb: 2 }}
+            >
+              <MenuItem value="24h">24 hours</MenuItem>
+              <MenuItem value="7d">7 days</MenuItem>
+              <MenuItem value="30d">30 days</MenuItem>
+            </TextField>
+          )}
+          <TextField
+            fullWidth
+            multiline
+            minRows={2}
+            maxRows={5}
+            label="Reason"
+            value={accountModerationReason}
+            onChange={(event) => setAccountModerationReason(event.target.value)}
+            disabled={accountModerationBusy}
+            helperText="This reason is saved in the account's moderation history."
+          />
+          {accountModerationError && <Alert severity="error" sx={{ mt: 2 }}>{accountModerationError}</Alert>}
+          <Alert severity="info" sx={{ mt: 2 }}>
+            Reports alone do not count as violations. Only a warning or sanction you record here adds to the account's confirmed violation history. Suspensions revoke existing share links; account suspensions also block sign-in and cloud data access until lifted or expired.
+          </Alert>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setModeratingReport(null)} disabled={accountModerationBusy}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color={accountModerationAction.includes('ban') || accountModerationAction === 'account_suspension' ? 'error' : 'primary'}
+            onClick={handleApplyAccountModeration}
+            disabled={accountModerationBusy || !accountModerationReason.trim()}
+          >
+            {accountModerationBusy ? 'Applying…' : 'Apply action'}
           </Button>
         </DialogActions>
       </Dialog>
