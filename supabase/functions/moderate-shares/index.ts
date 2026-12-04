@@ -89,9 +89,49 @@ Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
 
     if (action === "list-my-blocks") {
       const { data, error } = await ctx.supabaseAdmin
-        .from("file_sharing_blocks").select("file_id").eq("owner_id", user.id);
+        .from("file_sharing_blocks")
+        .select("file_id, file_name, reason, blocked_at")
+        .eq("owner_id", user.id)
+        .order("blocked_at", { ascending: false });
       if (error) throw error;
-      return json({ blockedFileIds: (data || []).map((row: { file_id: string }) => row.file_id) });
+      return json({
+        blockedFileIds: (data || []).map((row: any) => row.file_id),
+        blockedFiles: (data || []).map((row: any) => ({
+          fileId: row.file_id,
+          fileName: row.file_name,
+          reason: row.reason,
+          blockedAt: row.blocked_at,
+        })),
+      });
+    }
+
+    if (action === "my-moderation-info") {
+      const [statusResult, actionResult, blockResult] = await Promise.all([
+        ctx.supabaseAdmin.from("user_moderation_status")
+          .select("sharing_suspended_until, sharing_banned_at, account_suspended_until, account_banned_at, status_reason, updated_at")
+          .eq("user_id", user.id).maybeSingle(),
+        ctx.supabaseAdmin.from("user_moderation_actions")
+          .select("id, action_type, duration, ends_at, reason, created_at")
+          .eq("user_id", user.id).order("created_at", { ascending: false }).limit(25),
+        ctx.supabaseAdmin.from("file_sharing_blocks")
+          .select("file_id, file_name, reason, blocked_at")
+          .eq("owner_id", user.id).order("blocked_at", { ascending: false }),
+      ]);
+      if (statusResult.error) throw statusResult.error;
+      if (actionResult.error) throw actionResult.error;
+      if (blockResult.error) throw blockResult.error;
+      const actions = actionResult.data || [];
+      return json({
+        status: statusResult.data || null,
+        actions,
+        confirmedViolations: actions.filter((entry: any) => violationTypes.has(entry.action_type)).length,
+        blockedFiles: (blockResult.data || []).map((row: any) => ({
+          fileId: row.file_id,
+          fileName: row.file_name,
+          reason: row.reason,
+          blockedAt: row.blocked_at,
+        })),
+      });
     }
 
     if (action === "list-reports" || action === "review-report" || action === "moderate-account") {
@@ -229,11 +269,6 @@ Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
           if (removeError) throw removeError;
           revokedShareCount = (removed || []).length;
 
-          const hadAccountRestriction = Boolean(current.account_banned_at || current.account_suspended_until);
-          if (hadAccountRestriction) {
-            const { error } = await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: "none" });
-            if (error) throw error;
-          }
           const { error } = await ctx.supabaseAdmin.from("user_moderation_status").delete().eq("user_id", targetId);
           if (error) throw error;
         }
@@ -257,26 +292,16 @@ Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
           const candidate = new Date(now.getTime() + durations[duration] * 3600000);
           const end = laterDate(current?.account_suspended_until, candidate);
           endsAt = end.toISOString();
-          const banHours = Math.max(1, Math.ceil((end.getTime() - now.getTime()) / 3600000));
           loggedDuration = duration;
-          const { error } = await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: `${banHours}h` });
-          if (error) throw error;
           patch.account_suspended_until = endsAt;
         } else if (actionType === "account_ban") {
           patch.account_banned_at = nowIso;
           patch.account_suspended_until = null;
           loggedDuration = "Permanent";
-          const { error } = await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: "876000h" });
-          if (error) throw error;
         }
 
         const { error: statusError } = await ctx.supabaseAdmin.from("user_moderation_status").upsert(patch, { onConflict: "user_id" });
-        if (statusError) {
-          if (actionType === "account_suspension" || actionType === "account_ban") {
-            await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: "none" });
-          }
-          throw statusError;
-        }
+        if (statusError) throw statusError;
 
         if (["sharing_suspension", "sharing_ban", "account_suspension", "account_ban"].includes(actionType)) {
           const { data: removed, error } = await ctx.supabaseAdmin.from("file_shares")
