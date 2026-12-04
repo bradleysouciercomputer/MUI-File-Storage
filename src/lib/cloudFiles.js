@@ -70,7 +70,40 @@ export async function uploadCloudFile(file, userId) {
     .single();
 
   if (error) {
-    await supabase.storage.from(STORAGE_BUCKET).remove([storagePath]);
+    // The insert response can fail after Postgres has already committed.
+    // Check for the row first so we never delete the object for a file that
+    // actually saved successfully.
+    const { data: savedFile, error: lookupError } = await supabase
+      .from('user_files')
+      .select('id, name, size, mime_type, storage_path, created_at')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (!lookupError && savedFile) return normalizeCloudFile(savedFile);
+
+    // If no row was created, the server can clean up the just-uploaded object
+    // using the authenticated user's own folder. This also works when a
+    // temporary account restriction prevents client-side Storage deletion.
+    const { data: cleanup, error: cleanupError } = await supabase.functions.invoke('delete-cloud-file', {
+      body: { fileId: id, reconcileUpload: true },
+    });
+
+    if (!cleanupError && cleanup?.preserved) {
+      const { data: confirmedFile, error: confirmError } = await supabase
+        .from('user_files')
+        .select('id, name, size, mime_type, storage_path, created_at')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (!confirmError && confirmedFile) return normalizeCloudFile(confirmedFile);
+      throw new Error('This upload may have succeeded, but the app could not confirm it. Refresh your cloud files before trying again.');
+    }
+
+    if (cleanupError || cleanup?.error || !cleanup?.cleaned) {
+      console.error('Cloud upload cleanup could not be confirmed:', cleanupError || cleanup);
+      throw new Error('The upload response failed and cleanup could not be confirmed. Refresh your cloud files before retrying to avoid creating a duplicate.');
+    }
+
     throw error;
   }
 
