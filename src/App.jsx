@@ -54,6 +54,7 @@ import {
   submitCloudFileReport,
   checkModerationAccess,
   listBlockedCloudFileIds,
+  getMyModerationInfo,
   listModerationReports,
   reviewModerationReport,
   applyModerationAccountAction,
@@ -292,6 +293,48 @@ function suggestedModerationSelection(suggestion) {
   return { action: suggestion === 'sharing_ban' || suggestion === 'account_ban' ? suggestion : 'warning', duration: '24h' };
 }
 
+function activeModerationRestrictions(status, now = Date.now()) {
+  const accountRestricted = Boolean(
+    status?.account_banned_at
+    || (status?.account_suspended_until && new Date(status.account_suspended_until).getTime() > now),
+  );
+  const sharingRestricted = Boolean(
+    status?.sharing_banned_at
+    || (status?.sharing_suspended_until && new Date(status.sharing_suspended_until).getTime() > now),
+  );
+  return { accountRestricted, sharingRestricted: accountRestricted || sharingRestricted };
+}
+
+function moderationEndLabel(status) {
+  if (status?.account_suspended_until) {
+    return `until ${formatDate(new Date(status.account_suspended_until).getTime())}`;
+  }
+  if (status?.sharing_suspended_until) {
+    return `until ${formatDate(new Date(status.sharing_suspended_until).getTime())}`;
+  }
+  return 'until a moderator lifts the restriction';
+}
+
+function moderationErrorMessage(error, status, file, operation) {
+  const rawMessage = error?.message || '';
+  const isPolicyDenial = error?.code === '42501'
+    || /row.level security|permission denied|not allowed by policy/i.test(rawMessage);
+
+  if (!isPolicyDenial) return rawMessage || `Could not ${operation}.`;
+
+  const restrictions = activeModerationRestrictions(status);
+  if (restrictions.accountRestricted) {
+    return `Your cloud account is suspended. Your files are being kept safely, but cloud access is unavailable ${moderationEndLabel(status)}. Reason: ${status?.status_reason || 'See your account moderation notice.'}`;
+  }
+  if (file?.sharingBlocked) {
+    return `A moderator has blocked this file from sharing. ${file.sharingBlockReason ? `Reason: ${file.sharingBlockReason}` : 'You cannot create another link for this file.'}`;
+  }
+  if (restrictions.sharingRestricted) {
+    return `Your file-sharing privileges are suspended ${moderationEndLabel(status)}. You can still use your private cloud files. Reason: ${status?.status_reason || 'See your account moderation notice.'}`;
+  }
+  return `This ${operation} was denied by a server-side access rule. Refresh the app to check for a file or account restriction.`;
+}
+
 function fileType(name, mimeType) {
   if (mimeType) {
     const readableType = mimeType.split('/').pop()?.replace('vnd.', '').replaceAll('-', ' ');
@@ -414,6 +457,9 @@ function App() {
   const [reportSubmitting, setReportSubmitting] = useState(false);
   const [reportSubmitted, setReportSubmitted] = useState(false);
   const [isModerator, setIsModerator] = useState(false);
+  const [myModerationInfo, setMyModerationInfo] = useState(null);
+  const [moderationInfoReady, setModerationInfoReady] = useState(false);
+  const [moderationInfoError, setModerationInfoError] = useState('');
   const [moderationDialogOpen, setModerationDialogOpen] = useState(false);
   const [moderationReports, setModerationReports] = useState([]);
   const [moderationLoading, setModerationLoading] = useState(false);
@@ -451,6 +497,14 @@ function App() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' });
+
+  const restrictions = activeModerationRestrictions(myModerationInfo?.status);
+  const accountSuspended = restrictions.accountRestricted;
+  const sharingSuspended = restrictions.sharingRestricted;
+  const blockedFileIdsKey = (myModerationInfo?.blockedFiles || [])
+    .map((entry) => entry.fileId)
+    .sort()
+    .join('|');
 
   const changeStorageMode = (nextMode) => {
     try {
@@ -503,6 +557,55 @@ function App() {
       subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!cloudAuthReady) return undefined;
+
+    let active = true;
+    if (!cloudUser) {
+      setMyModerationInfo(null);
+      setModerationInfoError('');
+      setModerationInfoReady(true);
+      return undefined;
+    }
+
+    setModerationInfoReady(false);
+    setModerationInfoError('');
+
+    const refresh = async (initial = false) => {
+      try {
+        const info = await getMyModerationInfo();
+        if (!active) return;
+        setMyModerationInfo(info);
+        setModerationInfoError('');
+        setFiles((current) => current.map((file) => {
+          const block = info.blockedFiles.find((entry) => entry.fileId === file.id);
+          return {
+            ...file,
+            sharingBlocked: Boolean(block),
+            sharingBlockReason: block?.reason || '',
+          };
+        }));
+      } catch (error) {
+        if (active) {
+          setModerationInfoError(error.message || 'Could not check account moderation notices.');
+        }
+      } finally {
+        if (active && initial) setModerationInfoReady(true);
+      }
+    };
+
+    refresh(true);
+    const refreshOnFocus = () => refresh(false);
+    window.addEventListener('focus', refreshOnFocus);
+    const intervalId = window.setInterval(() => refresh(false), 15000);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshOnFocus);
+    };
+  }, [cloudAuthReady, cloudUser?.id]);
 
   useEffect(() => {
     if (!cloudAuthReady || !cloudUser) {
@@ -574,26 +677,37 @@ function App() {
 
     let active = true;
     setFiles([]);
-    setLoading(true);
     setStorageError('');
+    setLoading(true);
+
+    if (!moderationInfoReady) {
+      return () => { active = false; };
+    }
+
+    if (accountSuspended) {
+      setLoading(false);
+      return () => { active = false; };
+    }
 
     listCloudFiles()
-      .then(async (cloudFiles) => {
-        let blockedFileIds = [];
-        try {
-          blockedFileIds = await listBlockedCloudFileIds();
-        } catch {
-          // A temporary moderation-service issue should not hide cloud files.
-        }
+      .then((cloudFiles) => {
+        const blockedFiles = myModerationInfo?.blockedFiles || [];
         if (active) {
-          setFiles(cloudFiles.map((file) => ({
-            ...file,
-            sharingBlocked: blockedFileIds.includes(file.id),
-          })));
+          setFiles(cloudFiles.map((file) => {
+            const block = blockedFiles.find((entry) => entry.fileId === file.id);
+            return {
+              ...file,
+              sharingBlocked: Boolean(block),
+              sharingBlockReason: block?.reason || '',
+            };
+          }));
         }
       })
       .catch((error) => {
-        if (active) setStorageError(error.message || 'Could not load cloud files.');
+        if (active) {
+          const message = moderationErrorMessage(error, myModerationInfo?.status, null, 'load your cloud files');
+          setStorageError(message || 'Could not load cloud files.');
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -602,7 +716,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, [storageMode, cloudUser?.id, cloudAuthReady]);
+  }, [storageMode, cloudUser?.id, cloudAuthReady, moderationInfoReady, accountSuspended, blockedFileIdsKey]);
 
   const handleToggleTheme = () => {
     setMode((currentMode) => {
@@ -618,6 +732,21 @@ function App() {
 
   const showMessage = (message, severity = 'success') => {
     setSnackbar({ open: true, message, severity });
+  };
+
+  const refreshMyModerationInfo = async () => {
+    const info = await getMyModerationInfo();
+    setMyModerationInfo(info);
+    setModerationInfoError('');
+    setFiles((current) => current.map((file) => {
+      const block = info.blockedFiles.find((entry) => entry.fileId === file.id);
+      return {
+        ...file,
+        sharingBlocked: Boolean(block),
+        sharingBlockReason: block?.reason || '',
+      };
+    }));
+    return info;
   };
 
   const handleStorageModeChange = (nextMode) => {
@@ -640,10 +769,6 @@ function App() {
   };
 
   const openShareDialog = async (file) => {
-    if (file.sharingBlocked) {
-      showMessage('Sharing for this file has been disabled by a moderator.', 'error');
-      return;
-    }
     if (!file.isCloud) {
       showMessage('Switch to Cloud and import this file before sharing it.', 'info');
       return;
@@ -654,9 +779,33 @@ function App() {
     setShareError('');
     setShareLoading(true);
     try {
+      const info = await refreshMyModerationInfo();
+      const block = info.blockedFiles.find((entry) => entry.fileId === file.id);
+      const currentFile = {
+        ...file,
+        sharingBlocked: Boolean(block),
+        sharingBlockReason: block?.reason || '',
+      };
+      setFileToShare(currentFile);
+      if (block) {
+        setShareError(`A moderator blocked this file from sharing. ${block.reason ? `Reason: ${block.reason}` : ''}`);
+        return;
+      }
+
+      const currentRestrictions = activeModerationRestrictions(info.status);
+      if (currentRestrictions.accountRestricted || currentRestrictions.sharingRestricted) {
+        setShareError(moderationErrorMessage(
+          { code: '42501', message: 'Row-level security policy denied the request.' },
+          info.status,
+          currentFile,
+          'create a share link',
+        ));
+        return;
+      }
+
       setFileShares(await listCloudFileShares(file.id));
     } catch (error) {
-      setShareError(error.message || 'Could not load share links.');
+      setShareError(error.message || 'Could not check sharing permissions.');
     } finally {
       setShareLoading(false);
     }
@@ -668,11 +817,30 @@ function App() {
     setShareCreating(true);
     setShareError('');
     try {
+      const info = await refreshMyModerationInfo();
+      const block = info.blockedFiles.find((entry) => entry.fileId === fileToShare.id);
+      if (block) {
+        const blockedFile = { ...fileToShare, sharingBlocked: true, sharingBlockReason: block.reason || '' };
+        setFileToShare(blockedFile);
+        setShareError(`A moderator blocked this file from sharing. ${block.reason ? `Reason: ${block.reason}` : ''}`);
+        return;
+      }
+      const currentRestrictions = activeModerationRestrictions(info.status);
+      if (currentRestrictions.accountRestricted || currentRestrictions.sharingRestricted) {
+        setShareError(moderationErrorMessage(
+          { code: '42501', message: 'Row-level security policy denied the request.' },
+          info.status,
+          fileToShare,
+          'create a share link',
+        ));
+        return;
+      }
+
       const share = await createCloudFileShare(fileToShare.id, cloudUser.id);
       setFileShares((current) => [share, ...current]);
       showMessage('Share link created');
     } catch (error) {
-      setShareError(error.message || 'Could not create a share link.');
+      setShareError(moderationErrorMessage(error, myModerationInfo?.status, fileToShare, 'create a share link'));
     } finally {
       setShareCreating(false);
     }
@@ -1014,7 +1182,7 @@ function App() {
       try {
         uploaded.push(await uploadCloudFile(item, cloudUser.id));
       } catch (error) {
-        failures.push(`${item.name || 'File'}: ${error.message || 'Upload failed'}`);
+        failures.push(`${item.name || 'File'}: ${moderationErrorMessage(error, myModerationInfo?.status, null, 'upload this file') || 'Upload failed'}`);
       }
     }
 
