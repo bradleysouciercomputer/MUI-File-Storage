@@ -220,12 +220,20 @@ Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
       let revokedShareCount = 0;
 
       if (actionType === "restriction_lifted") {
-        const hadAccountRestriction = Boolean(current?.account_banned_at || current?.account_suspended_until);
-        if (hadAccountRestriction) {
-          const { error } = await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: "none" });
-          if (error) throw error;
-        }
         if (current) {
+          // Remove any remaining links before clearing the restriction row. This
+          // also prevents stale links from becoming usable if a previous cleanup
+          // attempt failed while the account restriction was active.
+          const { data: removed, error: removeError } = await ctx.supabaseAdmin
+            .from("file_shares").delete().eq("owner_id", targetId).select("id");
+          if (removeError) throw removeError;
+          revokedShareCount = (removed || []).length;
+
+          const hadAccountRestriction = Boolean(current.account_banned_at || current.account_suspended_until);
+          if (hadAccountRestriction) {
+            const { error } = await ctx.supabaseAdmin.auth.admin.updateUserById(targetId, { ban_duration: "none" });
+            if (error) throw error;
+          }
           const { error } = await ctx.supabaseAdmin.from("user_moderation_status").delete().eq("user_id", targetId);
           if (error) throw error;
         }
