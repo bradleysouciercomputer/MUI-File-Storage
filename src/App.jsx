@@ -1048,10 +1048,24 @@ function App() {
           : item
       )));
       if (decision === 'block') {
+        const blockedAt = new Date().toISOString();
         setFiles((current) => current.map((file) => (
-          file.id === report.file_id ? { ...file, sharingBlocked: true } : file
+          file.id === report.file_id
+            ? { ...file, sharingBlocked: true, sharingBlockReason: 'Blocked after a user report' }
+            : file
         )));
-        showMessage('File blocked from sharing. Existing signed download links may work until they expire.');
+        setModerationBlockedFiles((current) => [
+          ...current.filter((block) => block.file_id !== report.file_id),
+          {
+            file_id: report.file_id,
+            owner_id: report.owner_id,
+            owner_email: report.owner_email || 'Unknown account',
+            file_name: report.file_name,
+            reason: 'Blocked after a user report',
+            blocked_at: blockedAt,
+          },
+        ]);
+        showMessage('File blocked from sharing. Existing share links have been revoked; a new link can only be created after a moderator unblocks it.');
       } else {
         showMessage('Report dismissed');
       }
