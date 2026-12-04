@@ -227,3 +227,211 @@ grant select on table public.file_moderators to service_role;
 grant select, insert, update, delete on table public.file_reports,
   public.file_sharing_blocks to service_role;
 grant delete on table public.file_shares to service_role;
+
+-- Account-level repeat-offender moderation.
+-- The current-state table is readable only by its owner; only the server-side
+-- Edge Function can change it or read the audit history. No SECURITY DEFINER
+-- helper is needed: write policies check the caller's own RLS-protected row.
+
+create table if not exists public.user_moderation_status (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  sharing_suspended_until timestamptz,
+  sharing_banned_at timestamptz,
+  account_suspended_until timestamptz,
+  account_banned_at timestamptz,
+  status_reason text not null default '',
+  updated_at timestamptz not null default now(),
+  updated_by uuid references auth.users (id) on delete set null
+);
+
+create table if not exists public.user_moderation_actions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  action_type text not null check (action_type in (
+    'warning', 'sharing_suspension', 'sharing_ban',
+    'account_suspension', 'account_ban', 'restriction_lifted'
+  )),
+  duration text not null default '',
+  ends_at timestamptz,
+  reason text not null check (char_length(btrim(reason)) between 1 and 1200),
+  related_report_id uuid references public.file_reports (id) on delete set null,
+  moderator_id uuid references auth.users (id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists user_moderation_actions_user_created_idx
+  on public.user_moderation_actions (user_id, created_at desc);
+create index if not exists user_moderation_actions_report_idx
+  on public.user_moderation_actions (related_report_id);
+
+alter table public.user_moderation_status enable row level security;
+alter table public.user_moderation_actions enable row level security;
+
+revoke all privileges on table public.user_moderation_status,
+  public.user_moderation_actions from public, anon, authenticated;
+grant select on table public.user_moderation_status to authenticated;
+grant all privileges on table public.user_moderation_status,
+  public.user_moderation_actions to service_role;
+
+drop policy if exists "Users can view their own moderation status" on public.user_moderation_status;
+create policy "Users can view their own moderation status"
+  on public.user_moderation_status for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+-- A full account suspension blocks cloud file access for active sessions too.
+-- Expired temporary restrictions stop applying automatically.
+drop policy if exists "Users can view their own files" on public.user_files;
+create policy "Users can view their own files"
+  on public.user_files for select to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  );
+
+drop policy if exists "Users can add their own files" on public.user_files;
+create policy "Users can add their own files"
+  on public.user_files for insert to authenticated
+  with check (
+    (select auth.uid()) = user_id
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  );
+
+drop policy if exists "Users can rename their own files" on public.user_files;
+create policy "Users can rename their own files"
+  on public.user_files for update to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  )
+  with check (
+    (select auth.uid()) = user_id
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  );
+
+drop policy if exists "Users can delete their own files" on public.user_files;
+create policy "Users can delete their own files"
+  on public.user_files for delete to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  );
+
+drop policy if exists "Users can view their own file shares" on public.file_shares;
+create policy "Users can view their own file shares"
+  on public.file_shares for select to authenticated
+  using (
+    (select auth.uid()) = owner_id
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  );
+
+drop policy if exists "Users can create shares for their own files" on public.file_shares;
+create policy "Users can create shares for their own files"
+  on public.file_shares for insert to authenticated
+  with check (
+    (select auth.uid()) = owner_id
+    and exists (
+      select 1 from public.user_files
+      where user_files.id = file_shares.file_id
+        and user_files.user_id = (select auth.uid())
+    )
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (
+          s.account_banned_at is not null
+          or s.account_suspended_until > now()
+          or s.sharing_banned_at is not null
+          or s.sharing_suspended_until > now()
+        )
+    )
+  );
+
+-- Keep the existing "Users can revoke their own file shares" policy so users
+-- can revoke individual links. All links are revoked by the moderator when a
+-- sharing restriction is applied.
+
+drop policy if exists "User files select own" on storage.objects;
+create policy "User files select own"
+  on storage.objects for select to authenticated
+  using (
+    bucket_id = 'user-files'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  );
+
+drop policy if exists "User files insert own" on storage.objects;
+create policy "User files insert own"
+  on storage.objects for insert to authenticated
+  with check (
+    bucket_id = 'user-files'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  );
+
+drop policy if exists "User files update own" on storage.objects;
+create policy "User files update own"
+  on storage.objects for update to authenticated
+  using (
+    bucket_id = 'user-files'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  )
+  with check (
+    bucket_id = 'user-files'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  );
+
+drop policy if exists "User files delete own" on storage.objects;
+create policy "User files delete own"
+  on storage.objects for delete to authenticated
+  using (
+    bucket_id = 'user-files'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and not exists (
+      select 1 from public.user_moderation_status s
+      where s.user_id = (select auth.uid())
+        and (s.account_banned_at is not null or s.account_suspended_until > now())
+    )
+  );
+
