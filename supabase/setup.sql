@@ -388,7 +388,12 @@ drop policy if exists "User files select own" on storage.objects;
 create policy "User files select own"
   on storage.objects for select to authenticated
   using (
-    storage.allow_only_operation('storage.object.get_authenticated')
+    storage.allow_any_operation(array[
+      'storage.object.get_authenticated',
+      'object.get_authenticated_info',
+      'storage.object.delete_many',
+      'storage.object.delete'
+    ])
     and bucket_id = 'user-files'
     and (storage.foldername(name))[1] = (select auth.uid())::text
     and not exists (
@@ -399,7 +404,7 @@ create policy "User files select own"
   );
 
 comment on policy "User files select own" on storage.objects
-  is 'Allows private object downloads for the owner but not signed URL creation; full account suspensions block downloads too.';
+  is 'Allows owners to download, read required object info, and resolve delete operations; still blocks listing and signed URL creation. Full account suspensions block access.';
 
 drop policy if exists "User files insert own" on storage.objects;
 create policy "User files insert own"
