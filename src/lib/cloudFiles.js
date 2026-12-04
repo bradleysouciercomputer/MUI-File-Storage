@@ -90,18 +90,36 @@ export async function renameCloudFile(file, name) {
 }
 
 export async function deleteCloudFile(file) {
-  const { error: storageError } = await supabase.storage
+  const { data: removedObjects, error: storageError } = await supabase.storage
     .from(STORAGE_BUCKET)
     .remove([file.storagePath]);
 
   if (storageError) throw storageError;
 
-  const { error } = await supabase
+  // Storage can return HTTP 200 with an empty array when RLS hides the object
+  // from the requested operation. Keep the metadata row in that case so a
+  // failed Storage deletion cannot silently create an orphaned object.
+  const confirmedRemoval = Array.isArray(removedObjects)
+    && removedObjects.some((object) => object?.name === file.storagePath);
+
+  if (!confirmedRemoval) {
+    throw new Error(
+      'Supabase did not confirm that this file was removed from cloud storage. The file record was kept so you can safely retry.',
+    );
+  }
+
+  const { data: deletedRows, error } = await supabase
     .from('user_files')
     .delete()
-    .eq('id', file.id);
+    .eq('id', file.id)
+    .select('id');
 
   if (error) throw error;
+  if (!Array.isArray(deletedRows) || deletedRows.length === 0) {
+    throw new Error(
+      'The cloud file was removed, but its file record could not be deleted. Refresh the file list to sync it.',
+    );
+  }
 }
 
 export async function downloadCloudFile(file) {
