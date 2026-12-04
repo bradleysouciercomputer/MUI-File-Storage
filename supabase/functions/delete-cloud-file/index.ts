@@ -67,7 +67,13 @@ Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
     const { error: storageError } = await ctx.supabaseAdmin.storage
       .from("user-files")
       .remove([file.storage_path]);
-    if (storageError) {
+    const storageErrorName = String((storageError as any)?.error || "");
+    const storageStatusCode = String((storageError as any)?.statusCode || "");
+    const objectAlreadyMissing = Boolean(
+      storageError
+      && (storageErrorName === "NotFound" || storageStatusCode === "404"),
+    );
+    if (storageError && !objectAlreadyMissing) {
       console.error("Cloud file storage deletion failed:", storageError.message);
       return json({ error: "The file could not be removed from cloud storage. Its record was kept." }, 502);
     }
