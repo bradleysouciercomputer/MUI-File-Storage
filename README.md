@@ -51,7 +51,7 @@ This lets email-confirmation links return to the GitHub Pages app. For local dev
 
 The production Supabase project is already provisioned. The metadata schema, sharing table, grants, and private Storage policies are documented in `supabase/setup.sql`. The deployed Edge Function sources are in `supabase/functions/get-shared-file/index.ts` and `supabase/functions/moderate-shares/index.ts`.
 
-The app uses the project's public publishable key in `src/lib/cloudFiles.js`. This key is designed for browser use; never put a Supabase secret or service-role key in frontend code. Access control is enforced by RLS and Storage policies.
+The app uses the project's public publishable key in `src/lib/cloudFiles.js`. This key is designed for browser use; never put a Supabase secret or service-role key in frontend code. Access control is enforced by RLS and Storage policies. The private Storage bucket's SELECT policy allows only the authenticated-owner download operation; it deliberately rejects Storage signed-URL creation and object-list operations, so a user cannot bypass moderation by calling `createSignedUrl()` directly from browser developer tools.
 
 ### Reporting and moderation
 
@@ -97,7 +97,7 @@ Available account actions:
 - **Permanent account suspension:** permanently blocks cloud data access until a moderator lifts the restriction. Sign-in remains available so the user can see the notice and contact the app owner.
 - **Lift all restrictions:** removes account-level sharing or account restrictions. It does not automatically restore old share links; the user must create new ones.
 
-A suspension expires automatically. A moderator can also lift restrictions early. The account history is retained until the Auth user is deleted; deleting the user cascades to their moderation history. A full account suspension does not delete the owner's stored files. It prevents access while the restriction is active. New shared downloads are checked on every request; older signed URLs issued before this enforcement update may remain usable until their original one-hour expiry.
+A suspension expires automatically. A moderator can also lift restrictions early. The account history is retained until the Auth user is deleted; deleting the user cascades to their moderation history. A full account suspension does not delete the owner's stored files. It prevents access while the restriction is active. New shared downloads are checked on every request. Direct Storage signed-URL creation is now blocked by an operation-specific SELECT policy. URLs that were signed before that policy was added may still remain usable until their own configured expiration; Supabase notes that Storage signed URLs are not individually revocable.
 
 The current moderation status is stored in `user_moderation_status`. Users can read only their own status; the browser cannot edit it. The audit table has no browser-role grants and is accessed only by the server-side moderation function. RLS and Storage policies enforce restrictions independently of the interface, so hiding or bypassing a button does not bypass a sanction.
 
