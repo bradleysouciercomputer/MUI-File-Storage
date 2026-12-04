@@ -15,6 +15,8 @@ A simple file storage app built with the official [MUI Material UI](https://mui.
 - Import files from the currently selected local profile into cloud storage
 - Create share links for cloud files and revoke them at any time
 - Let recipients download shared files without creating an account
+- Report inappropriate shared files without signing in
+- Give moderators a private report queue and tools to block sharing of reported files
 - Light and dark themes
 
 ## Local storage
@@ -46,9 +48,41 @@ This lets email-confirmation links return to the GitHub Pages app. For local dev
 
 ### Supabase schema
 
-The production Supabase project is already provisioned. The metadata schema, sharing table, grants, and private Storage policies are documented in `supabase/setup.sql`. The deployed Edge Function source is in `supabase/functions/get-shared-file/index.ts`.
+The production Supabase project is already provisioned. The metadata schema, sharing table, grants, and private Storage policies are documented in `supabase/setup.sql`. The deployed Edge Function sources are in `supabase/functions/get-shared-file/index.ts` and `supabase/functions/moderate-shares/index.ts`.
 
 The app uses the project's public publishable key in `src/lib/cloudFiles.js`. This key is designed for browser use; never put a Supabase secret or service-role key in frontend code. Access control is enforced by RLS and Storage policies.
+
+### Reporting and moderation
+
+Recipients can report a shared file without creating an account. A report stores the file metadata, selected reason, and optional explanation; it does not collect the reporter's email address. Each share link can be reported once.
+
+The `moderate-shares` Edge Function accepts public reports and handles moderator-only review actions. The `file_moderators`, `file_reports`, and `file_sharing_blocks` tables have RLS enabled and no browser-role grants. Admin access is checked server-side against `public.file_moderators`; there is no client-side admin switch.
+
+**Set up the first moderator**
+
+1. Create a Cloud account in the app and sign in once.
+2. In Supabase Dashboard, open **SQL Editor** for this project.
+3. Replace the email below with the email address of the account you want to make a moderator, then run:
+
+```sql
+insert into public.file_moderators (user_id)
+select id
+from auth.users
+where lower(email) = lower('moderator@example.com')
+on conflict (user_id) do nothing;
+```
+
+Repeat this statement to add more moderators. Remove moderator access with:
+
+```sql
+delete from public.file_moderators
+where user_id = (
+  select id from auth.users where lower(email) = lower('moderator@example.com')
+);
+```
+
+Moderators see a review icon in the app after signing in. They can dismiss a report or block the reported file from sharing. Blocking removes all existing share links for that file and prevents new share links from resolving; it does not delete the owner's cloud file. A signed download URL that was issued before the block may remain usable until its one-hour expiry.
+
 
 ## Run locally
 
