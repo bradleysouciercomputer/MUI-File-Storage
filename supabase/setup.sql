@@ -1,5 +1,6 @@
 -- Supabase setup for MUI File Storage.
 -- The production project has already been provisioned with this schema.
+-- get-shared-file and moderate-shares use server-only service_role access.
 
 create table if not exists public.user_files (
   id uuid primary key default gen_random_uuid(),
@@ -134,3 +135,61 @@ create policy "Users can revoke their own file shares"
 -- an unguessable share token and mint a signed URL. It needs read-only
 -- access to these two metadata tables; anon receives no table privileges.
 grant select on table public.user_files, public.file_shares to service_role;
+
+
+-- Reporting and moderation. These records are accessed only by the
+-- server-side moderate-shares Edge Function, never directly by browser users.
+create table if not exists public.file_moderators (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.file_reports (
+  id uuid primary key default gen_random_uuid(),
+  share_id uuid not null unique,
+  file_id uuid not null,
+  owner_id uuid not null,
+  file_name text not null,
+  file_size bigint not null default 0 check (file_size >= 0),
+  mime_type text not null default '',
+  share_created_at timestamptz,
+  category text not null check (category in (
+    'malware', 'illegal', 'harassment', 'privacy', 'sexual', 'spam', 'other'
+  )),
+  details text not null default '' check (char_length(details) <= 1200),
+  status text not null default 'pending'
+    check (status in ('pending', 'dismissed', 'actioned')),
+  created_at timestamptz not null default now(),
+  reviewed_at timestamptz,
+  reviewed_by uuid,
+  moderator_notes text not null default ''
+);
+
+create index if not exists file_reports_status_created_idx
+  on public.file_reports (status, created_at desc);
+create index if not exists file_reports_file_idx
+  on public.file_reports (file_id);
+
+-- Keep reports even if a user deletes a file or revokes its share link.
+create table if not exists public.file_sharing_blocks (
+  file_id uuid primary key,
+  owner_id uuid not null,
+  file_name text not null,
+  reason text not null,
+  blocked_at timestamptz not null default now(),
+  blocked_by uuid not null
+);
+
+create index if not exists file_sharing_blocks_owner_idx
+  on public.file_sharing_blocks (owner_id, blocked_at desc);
+
+alter table public.file_moderators enable row level security;
+alter table public.file_reports enable row level security;
+alter table public.file_sharing_blocks enable row level security;
+
+revoke all privileges on table public.file_moderators, public.file_reports,
+  public.file_sharing_blocks from public, anon, authenticated;
+grant select on table public.file_moderators to service_role;
+grant select, insert, update, delete on table public.file_reports,
+  public.file_sharing_blocks to service_role;
+grant delete on table public.file_shares to service_role;
