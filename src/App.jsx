@@ -44,6 +44,10 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import EditIcon from '@mui/icons-material/Edit';
 import DownloadIcon from '@mui/icons-material/Download';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
+import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
+import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
+import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import {
   downloadCloudFile,
@@ -58,6 +62,11 @@ import {
   listModerationReports,
   reviewModerationReport,
   applyModerationAccountAction,
+  listModerationBlockedFiles,
+  searchModerationUsers,
+  unblockModerationFile,
+  clearModerationHistory,
+  downloadModerationCloudFile,
   deleteCloudFile,
   listCloudFiles,
   renameCloudFile,
@@ -482,10 +491,17 @@ function App() {
   const [moderationInfoError, setModerationInfoError] = useState('');
   const [moderationDialogOpen, setModerationDialogOpen] = useState(false);
   const [moderationReports, setModerationReports] = useState([]);
+  const [moderationBlockedFiles, setModerationBlockedFiles] = useState([]);
+  const [moderationUserQuery, setModerationUserQuery] = useState('');
+  const [moderationUserResults, setModerationUserResults] = useState([]);
+  const [moderationUserSearchBusy, setModerationUserSearchBusy] = useState(false);
+  const [moderationUserSearchError, setModerationUserSearchError] = useState('');
   const [moderationLoading, setModerationLoading] = useState(false);
   const [moderationError, setModerationError] = useState('');
   const [moderationActionId, setModerationActionId] = useState('');
   const [moderatingReport, setModeratingReport] = useState(null);
+  const [clearHistoryDialogOpen, setClearHistoryDialogOpen] = useState(false);
+  const [clearHistoryBusy, setClearHistoryBusy] = useState(false);
   const [accountModerationAction, setAccountModerationAction] = useState('warning');
   const [accountModerationDuration, setAccountModerationDuration] = useState('24h');
   const [accountModerationReason, setAccountModerationReason] = useState('');
@@ -521,6 +537,10 @@ function App() {
   const restrictions = activeModerationRestrictions(myModerationInfo?.status);
   const accountSuspended = restrictions.accountRestricted;
   const sharingSuspended = restrictions.sharingRestricted;
+  const recentModerationWarning = (myModerationInfo?.actions || []).find((entry) => (
+    entry.action_type === 'warning'
+    && Date.now() - new Date(entry.created_at).getTime() <= 14 * 24 * 60 * 60 * 1000
+  ));
   const blockedFileIdsKey = (myModerationInfo?.blockedFiles || [])
     .map((entry) => entry.fileId)
     .sort()
@@ -956,11 +976,63 @@ function App() {
     setModerationLoading(true);
     setModerationError('');
     try {
-      setModerationReports(await listModerationReports());
+      const [reports, blockedFiles] = await Promise.all([
+        listModerationReports(),
+        listModerationBlockedFiles(),
+      ]);
+      setModerationReports(reports);
+      setModerationBlockedFiles(blockedFiles);
     } catch (error) {
-      setModerationError(error.message || 'Could not load reports.');
+      setModerationError(error.message || 'Could not load moderation data.');
     } finally {
       setModerationLoading(false);
+    }
+  };
+
+  const handleSearchModerationUsers = async () => {
+    const query = moderationUserQuery.trim();
+    if (query.length < 3) {
+      setModerationUserSearchError('Enter at least 3 characters of an email address or user ID.');
+      setModerationUserResults([]);
+      return;
+    }
+
+    setModerationUserSearchBusy(true);
+    setModerationUserSearchError('');
+    try {
+      const users = await searchModerationUsers(query);
+      setModerationUserResults(users);
+      if (!users.length) setModerationUserSearchError('No matching accounts found.');
+    } catch (error) {
+      setModerationUserSearchError(error.message || 'Could not search accounts.');
+    } finally {
+      setModerationUserSearchBusy(false);
+    }
+  };
+
+  const handleUnblockModerationFile = async (block) => {
+    setModerationActionId(`unblock:${block.file_id}`);
+    setModerationError('');
+    try {
+      await unblockModerationFile(block.file_id);
+      setModerationBlockedFiles((current) => current.filter((item) => item.file_id !== block.file_id));
+      setFiles((current) => current.map((file) => (
+        file.id === block.file_id
+          ? { ...file, sharingBlocked: false, sharingBlockReason: '' }
+          : file
+      )));
+      if (cloudUser?.id === block.owner_id) {
+        try {
+          await refreshMyModerationInfo();
+        } catch {
+          // The next scheduled refresh will update the owner's local notice.
+        }
+      }
+      showMessage(`Sharing unblocked for ${block.file_name}. The owner can create a new link.`);
+    } catch (error) {
+      setModerationError(error.message || 'Could not unblock this file.');
+    } finally {
+      setModerationActionId('');
     }
   };
 
@@ -990,9 +1062,12 @@ function App() {
     }
   };
 
-  const handleOpenAccountModeration = (report) => {
-    const suggestion = suggestedModerationSelection(report.recommended_action);
-    setModeratingReport(report);
+  const handleOpenAccountModeration = (account, directAccount = false) => {
+    const suggestion = suggestedModerationSelection(account.recommended_action);
+    setModeratingReport({
+      ...account,
+      report_id: directAccount ? null : (account.report_id || account.id || null),
+    });
     setAccountModerationAction(suggestion.action);
     setAccountModerationDuration(suggestion.duration);
     setAccountModerationReason('');
@@ -1016,7 +1091,7 @@ function App() {
           ? accountModerationDuration
           : '',
         reason: accountModerationReason.trim(),
-        reportId: moderatingReport.id,
+        reportId: moderatingReport.report_id || null,
       });
       // The action is already committed by the server. Close the form before
       // refreshing so a temporary refresh error cannot make the moderator
@@ -1024,9 +1099,17 @@ function App() {
       setModeratingReport(null);
       let refreshMessage = '';
       try {
-        setModerationReports(await listModerationReports());
+        const [reports, blockedFiles] = await Promise.all([
+          listModerationReports(),
+          listModerationBlockedFiles(),
+        ]);
+        setModerationReports(reports);
+        setModerationBlockedFiles(blockedFiles);
+        if (moderationUserQuery.trim().length >= 3) {
+          setModerationUserResults(await searchModerationUsers(moderationUserQuery.trim()));
+        }
       } catch {
-        refreshMessage = ' The report list could not refresh; use Refresh to reload it.';
+        refreshMessage = ' The moderation lists could not refresh; use Refresh to reload them.';
       }
 
       if (accountModerationAction === 'warning') {
@@ -1041,6 +1124,38 @@ function App() {
       setAccountModerationError(error.message || 'Could not apply this account action.');
     } finally {
       setAccountModerationBusy(false);
+    }
+  };
+
+  const handleClearModerationHistory = async () => {
+    if (!moderatingReport?.owner_id) return;
+    setClearHistoryBusy(true);
+    try {
+      const result = await clearModerationHistory(moderatingReport.owner_id);
+      const deletedCount = Number(result?.deletedActionCount) || 0;
+      setModeratingReport((current) => current ? ({
+        ...current,
+        moderation_history: [],
+        confirmed_violations: 0,
+        recommended_action: 'warning',
+      }) : current);
+      setModerationReports((current) => current.map((report) => (
+        report.owner_id === moderatingReport.owner_id
+          ? { ...report, moderation_history: [], confirmed_violations: 0, recommended_action: 'warning' }
+          : report
+      )));
+      setModerationUserResults((current) => current.map((account) => (
+        account.owner_id === moderatingReport.owner_id
+          ? { ...account, moderation_history: [], confirmed_violations: 0, recommended_action: 'warning' }
+          : account
+      )));
+      setClearHistoryDialogOpen(false);
+      showMessage(`${deletedCount} moderation history entr${deletedCount === 1 ? 'y' : 'ies'} cleared. Any active restrictions were left unchanged.`, 'info');
+    } catch (error) {
+      setAccountModerationError(error.message || 'Could not clear moderation history.');
+      setClearHistoryDialogOpen(false);
+    } finally {
+      setClearHistoryBusy(false);
     }
   };
 
@@ -1350,18 +1465,52 @@ function App() {
     setPreviewLoading(true);
 
     try {
-      const blob = file.isCloud ? await downloadCloudFile(file) : file.blob;
+      const blob = file.isModerationPreview
+        ? await downloadModerationCloudFile(file.id)
+        : file.isCloud ? await downloadCloudFile(file) : file.blob;
       if (previewType === 'text') {
         setPreviewText(await blob.text());
       } else {
         setPreviewUrl(URL.createObjectURL(blob));
       }
     } catch (error) {
-      setPreviewError(file.isCloud
-        ? await getFriendlyCloudError(error, file, 'preview this file')
-        : (error.message || 'This file could not be previewed.'));
+      setPreviewError(file.isModerationPreview
+        ? (error.message || 'This reported file could not be previewed.')
+        : file.isCloud
+          ? await getFriendlyCloudError(error, file, 'preview this file')
+          : (error.message || 'This file could not be previewed.'));
     } finally {
       setPreviewLoading(false);
+    }
+  };
+
+  const handleModerationFileReview = async (report) => {
+    const file = {
+      id: report.file_id,
+      name: report.file_name,
+      size: Number(report.file_size) || 0,
+      type: report.mime_type || '',
+      isCloud: true,
+      isModerationPreview: true,
+    };
+
+    if (isPreviewableFile(file)) {
+      await handlePreview(file);
+      return;
+    }
+
+    try {
+      const blob = await downloadModerationCloudFile(report.file_id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = report.file_name || 'reported-file';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      showMessage(error.message || 'Could not retrieve the reported file.', 'error');
     }
   };
 
@@ -1675,12 +1824,12 @@ function App() {
             </Button>
           )}
           {isModerator && (
-            <Tooltip title="Review reports">
+            <Tooltip title="Moderation tools">
               <IconButton
                 color="inherit"
                 size={isMobile ? 'small' : 'medium'}
                 onClick={handleOpenModeration}
-                aria-label="Review shared file reports"
+                aria-label="Open moderation tools"
               >
                 <AdminPanelSettingsOutlinedIcon />
               </IconButton>
@@ -1745,17 +1894,11 @@ function App() {
             {' '}You can still upload, download, rename, and delete your private cloud files, but you cannot create share links {moderationEndLabel(myModerationInfo?.status)}. Existing share links have been revoked. Reason: {myModerationInfo?.status?.status_reason || 'No reason was provided.'}
           </Alert>
         )}
-        {cloudUser && !accountSuspended && !sharingSuspended && myModerationInfo?.actions?.[0] && (
-          <Alert
-            severity={myModerationInfo.actions[0].action_type === 'warning' ? 'warning' : 'info'}
-            sx={{ mb: 2 }}
-          >
-            <strong>{moderationHistoryNoticeLabel(myModerationInfo.actions[0])}.</strong>
-            {' '}{myModerationInfo.actions[0].reason}
-            {myModerationInfo.actions[0].ends_at
-              && new Date(myModerationInfo.actions[0].ends_at).getTime() <= Date.now()
-              ? ` (Ended ${formatDate(new Date(myModerationInfo.actions[0].ends_at).getTime())}.)`
-              : ` (Recorded ${formatDate(new Date(myModerationInfo.actions[0].created_at).getTime())}.)`}
+        {cloudUser && !accountSuspended && !sharingSuspended && recentModerationWarning && (
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            <strong>A moderator warning was recorded for this account.</strong>
+            {' '}{recentModerationWarning.reason}
+            {' '}(Recorded {formatDate(new Date(recentModerationWarning.created_at).getTime())}. This notice clears after 14 days.)
           </Alert>
         )}
 
@@ -1983,12 +2126,102 @@ function App() {
         maxWidth="md"
         fullScreen={isMobile}
       >
-        <DialogTitle id="moderation-dialog-title">Shared file reports</DialogTitle>
+        <DialogTitle id="moderation-dialog-title">Moderation tools</DialogTitle>
         <DialogContent dividers>
           <DialogContentText>
-            Review reports submitted by people who received a share link. Blocking a file removes all of its share links; it does not delete the owner’s original file.
+            Review reported files, remove sharing blocks, and apply account actions directly. Blocking a file revokes its active share links but never deletes the owner's original file.
           </DialogContentText>
           {moderationError && <Alert severity="error" sx={{ mt: 2 }}>{moderationError}</Alert>}
+
+          <Divider sx={{ my: 2 }} />
+          <Typography variant="subtitle1">Find an account</Typography>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mt: 1 }}>
+            <TextField
+              fullWidth
+              size="small"
+              label="Email address or user ID"
+              value={moderationUserQuery}
+              onChange={(event) => {
+                setModerationUserQuery(event.target.value);
+                setModerationUserSearchError('');
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') handleSearchModerationUsers();
+              }}
+              helperText="Search by a partial email address or the beginning of a user ID."
+            />
+            <Button
+              variant="outlined"
+              startIcon={moderationUserSearchBusy ? <CircularProgress size={16} /> : <SearchOutlinedIcon />}
+              onClick={handleSearchModerationUsers}
+              disabled={moderationUserSearchBusy || moderationUserQuery.trim().length < 3}
+              sx={{ minWidth: { sm: 130 } }}
+            >
+              {moderationUserSearchBusy ? 'Searching…' : 'Search'}
+            </Button>
+          </Stack>
+          {moderationUserSearchError && (
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+              {moderationUserSearchError}
+            </Typography>
+          )}
+          {moderationUserResults.length > 0 && (
+            <Stack spacing={1} sx={{ mt: 1 }}>
+              {moderationUserResults.map((account) => (
+                <Box key={account.owner_id} sx={{ display: 'flex', alignItems: { xs: 'flex-start', sm: 'center' }, justifyContent: 'space-between', gap: 1, py: 1, borderBottom: 1, borderColor: 'divider' }}>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="body2" sx={{ overflowWrap: 'anywhere', fontWeight: 500 }}>
+                      {account.owner_email}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere', display: 'block' }}>
+                      {account.owner_id}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      {account.confirmed_violations || 0} confirmed violation(s) · {moderationStatusLabel(account.account_status)}
+                    </Typography>
+                  </Box>
+                  <Button size="small" onClick={() => handleOpenAccountModeration(account, true)} disabled={Boolean(moderationActionId)}>
+                    Moderate
+                  </Button>
+                </Box>
+              ))}
+            </Stack>
+          )}
+
+          <Divider sx={{ my: 2 }} />
+          <Typography variant="subtitle1">Blocked files</Typography>
+          {moderationLoading ? (
+            <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>Loading blocks…</Typography>
+          ) : moderationBlockedFiles.length === 0 ? (
+            <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
+              No files are currently blocked from sharing.
+            </Typography>
+          ) : (
+            <Stack spacing={1} sx={{ mt: 1 }}>
+              {moderationBlockedFiles.map((block) => (
+                <Box key={block.file_id} sx={{ display: 'flex', alignItems: { xs: 'flex-start', sm: 'center' }, justifyContent: 'space-between', gap: 1, py: 1, borderBottom: 1, borderColor: 'divider' }}>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="body2" sx={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{block.file_name}</Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere' }}>
+                      {block.owner_email} · Blocked {formatDate(new Date(block.blocked_at).getTime())}
+                    </Typography>
+                    {block.reason && <Typography variant="caption" color="text.secondary">{block.reason}</Typography>}
+                  </Box>
+                  <Button
+                    size="small"
+                    startIcon={<LockOpenOutlinedIcon />}
+                    onClick={() => handleUnblockModerationFile(block)}
+                    disabled={Boolean(moderationActionId)}
+                  >
+                    {moderationActionId === `unblock:${block.file_id}` ? 'Unblocking…' : 'Unblock'}
+                  </Button>
+                </Box>
+              ))}
+            </Stack>
+          )}
+
+          <Divider sx={{ my: 2 }} />
+          <Typography variant="subtitle1">User reports</Typography>
           {moderationLoading ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', py: 5 }}>
               <CircularProgress />
@@ -2046,6 +2279,16 @@ function App() {
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
                     Current account status: {moderationStatusLabel(report.account_status)}
                   </Typography>
+                  <Stack direction="row" justifyContent="flex-end" sx={{ mt: 1 }}>
+                    <Button
+                      size="small"
+                      startIcon={<VisibilityOutlinedIcon />}
+                      onClick={() => handleModerationFileReview(report)}
+                      disabled={!report.file_id || Boolean(moderationActionId)}
+                    >
+                      {isPreviewableFile({ name: report.file_name, type: report.mime_type }) ? 'Preview file' : 'Download for review'}
+                    </Button>
+                  </Stack>
                   {report.status === 'pending' && (
                     <Stack direction={{ xs: 'column-reverse', sm: 'row' }} spacing={1} justifyContent="flex-end" sx={{ mt: 1.5 }}>
                       <Button
@@ -2197,10 +2440,18 @@ function App() {
           />
           {accountModerationError && <Alert severity="error" sx={{ mt: 2 }}>{accountModerationError}</Alert>}
           <Alert severity="info" sx={{ mt: 2 }}>
-            Reports alone do not count as violations. Only a warning or sanction you record here adds to the account's confirmed violation history. Suspensions revoke existing share links; account suspensions also block sign-in and cloud data access until lifted or expired.
+            Reports alone do not count as violations. Only a warning or sanction you record here adds to the account's confirmed violation history. Suspensions revoke existing share links; account suspensions restrict cloud access while still allowing the user to sign in and read notices.
           </Alert>
         </DialogContent>
         <DialogActions>
+          <Button
+            color="error"
+            startIcon={<HistoryOutlinedIcon />}
+            onClick={() => setClearHistoryDialogOpen(true)}
+            disabled={accountModerationBusy || clearHistoryBusy}
+          >
+            Clear history
+          </Button>
           <Button onClick={() => setModeratingReport(null)} disabled={accountModerationBusy}>
             Cancel
           </Button>
@@ -2211,6 +2462,32 @@ function App() {
             disabled={accountModerationBusy || !accountModerationReason.trim()}
           >
             {accountModerationBusy ? 'Applying…' : 'Apply action'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={clearHistoryDialogOpen}
+        onClose={() => !clearHistoryBusy && setClearHistoryDialogOpen(false)}
+        aria-labelledby="clear-moderation-history-title"
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle id="clear-moderation-history-title">Clear moderation history?</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            This permanently removes the recorded moderation actions for {moderatingReport?.owner_email || 'this account'}. Any currently active account or sharing restrictions will remain in place.
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setClearHistoryDialogOpen(false)} disabled={clearHistoryBusy}>Cancel</Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={handleClearModerationHistory}
+            disabled={clearHistoryBusy}
+          >
+            {clearHistoryBusy ? 'Clearing…' : 'Clear history'}
           </Button>
         </DialogActions>
       </Dialog>
