@@ -236,11 +236,43 @@ export async function getSharedCloudFile(token) {
   });
 
   if (error) {
-    throw new Error('This share link is invalid, revoked, or temporarily unavailable.');
+    let message = 'This share link is invalid, revoked, or temporarily unavailable.';
+    try {
+      const response = await error.context?.json?.();
+      if (response?.error) message = response.error;
+    } catch {
+      // Use the generic invalid-link message if the response isn't JSON.
+    }
+    throw new Error(message);
   }
-  if (!data?.file?.name || !data?.downloadUrl) {
+  if (!data?.file?.name) {
     throw new Error(data?.error || 'This share link is invalid, revoked, or temporarily unavailable.');
   }
 
-  return data;
+  return { file: data.file, token };
+}
+
+export async function downloadSharedCloudFile(token) {
+  const response = await fetch(`${SUPABASE_URL}/functions/v1/get-shared-file`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${SUPABASE_PUBLISHABLE_KEY}`,
+    },
+    body: JSON.stringify({ token, download: true }),
+  });
+
+  if (!response.ok) {
+    let message = 'This shared file is no longer available.';
+    try {
+      const result = await response.json();
+      if (result?.error) message = result.error;
+    } catch {
+      // Keep the user-facing fallback when the function doesn't return JSON.
+    }
+    throw new Error(message);
+  }
+
+  return response.blob();
 }
