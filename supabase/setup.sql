@@ -435,3 +435,44 @@ create policy "User files delete own"
     )
   );
 
+-- Enforce per-file moderation blocks at link creation time. The owner may
+-- read only their own block rows; they cannot add, edit, or remove blocks.
+grant select on table public.file_sharing_blocks to authenticated;
+
+drop policy if exists "Users can view their own sharing blocks" on public.file_sharing_blocks;
+create policy "Users can view their own sharing blocks"
+  on public.file_sharing_blocks for select to authenticated
+  using ((select auth.uid()) = owner_id);
+
+drop policy if exists "Users can create shares for their own files" on public.file_shares;
+create policy "Users can create shares for their own files"
+  on public.file_shares for insert to authenticated
+  with check (
+    (select auth.uid()) = owner_id
+    and exists (
+      select 1
+      from public.user_files
+      where user_files.id = file_shares.file_id
+        and user_files.user_id = (select auth.uid())
+    )
+    and not exists (
+      select 1
+      from public.file_sharing_blocks blocked
+      where blocked.file_id = file_shares.file_id
+        and blocked.owner_id = (select auth.uid())
+    )
+    and not exists (
+      select 1
+      from public.user_moderation_status status
+      where status.user_id = (select auth.uid())
+        and (
+          status.account_banned_at is not null
+          or status.account_suspended_until > now()
+          or status.sharing_banned_at is not null
+          or status.sharing_suspended_until > now()
+        )
+    )
+  );
+
+comment on policy "Users can create shares for their own files" on public.file_shares
+  is 'Only file owners can create links, and blocked files or restricted accounts cannot create new links even through direct API calls.';
