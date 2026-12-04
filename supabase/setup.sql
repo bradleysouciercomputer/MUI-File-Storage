@@ -342,9 +342,19 @@ create policy "Users can view their own file shares"
   using (
     (select auth.uid()) = owner_id
     and not exists (
-      select 1 from public.user_moderation_status s
-      where s.user_id = (select auth.uid())
-        and (s.account_banned_at is not null or s.account_suspended_until > now())
+      select 1 from public.user_moderation_status status
+      where status.user_id = (select auth.uid())
+        and (
+          status.account_banned_at is not null
+          or status.account_suspended_until > now()
+          or status.sharing_banned_at is not null
+          or status.sharing_suspended_until > now()
+        )
+    )
+    and not exists (
+      select 1 from public.file_sharing_blocks blocked
+      where blocked.file_id = file_shares.file_id
+        and blocked.owner_id = (select auth.uid())
     )
   );
 
