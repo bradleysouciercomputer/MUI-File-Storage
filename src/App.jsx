@@ -628,6 +628,32 @@ function App() {
   }, [cloudAuthReady, cloudUser?.id]);
 
   useEffect(() => {
+    if (!fileToShare || storageMode !== 'cloud' || !myModerationInfo) return;
+
+    const block = myModerationInfo.blockedFiles.find((entry) => entry.fileId === fileToShare.id);
+    const restricted = Boolean(block || accountSuspended || sharingSuspended);
+    if (!restricted) return;
+
+    setFileShares([]);
+    setFileToShare((current) => current ? ({
+      ...current,
+      sharingBlocked: Boolean(block),
+      sharingBlockReason: block?.reason || '',
+    }) : current);
+
+    if (block) {
+      setShareError(`A moderator blocked this file from sharing. ${block.reason || 'Replacement share links are not allowed.'}`);
+    } else {
+      setShareError(moderationErrorMessage(
+        { code: '42501', message: 'Row-level security policy denied the request.' },
+        myModerationInfo.status,
+        fileToShare,
+        'create a share link',
+      ));
+    }
+  }, [fileToShare?.id, storageMode, blockedFileIdsKey, accountSuspended, sharingSuspended]);
+
+  useEffect(() => {
     if (!cloudAuthReady || !cloudUser) {
       setIsModerator(false);
       return undefined;
