@@ -194,6 +194,16 @@ export async function listBlockedCloudFileIds() {
   return Array.isArray(result.blockedFileIds) ? result.blockedFileIds : [];
 }
 
+export async function getMyModerationInfo() {
+  const result = await invokeModeration({ action: 'my-moderation-info' });
+  return {
+    status: result.status || null,
+    actions: Array.isArray(result.actions) ? result.actions : [],
+    confirmedViolations: Number(result.confirmedViolations) || 0,
+    blockedFiles: Array.isArray(result.blockedFiles) ? result.blockedFiles : [],
+  };
+}
+
 export async function listModerationReports() {
   const result = await invokeModeration({ action: 'list-reports' });
   return Array.isArray(result.reports) ? result.reports : [];
@@ -228,8 +238,8 @@ export async function getSharedCloudFile(token) {
   if (error) {
     throw new Error('This share link is invalid, revoked, or temporarily unavailable.');
   }
-  if (!data?.file?.name || !data?.signedUrl) {
-    throw new Error('This share link is invalid, revoked, or temporarily unavailable.');
+  if (!data?.file?.name || !data?.downloadUrl) {
+    throw new Error(data?.error || 'This share link is invalid, revoked, or temporarily unavailable.');
   }
 
   return data;
