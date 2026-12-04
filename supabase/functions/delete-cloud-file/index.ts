@@ -34,6 +34,40 @@ Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
       return json({ error: "Choose a valid file." }, 400);
     }
 
+    if (body?.reconcileUpload === true) {
+      const { data: existing, error: lookupError } = await ctx.supabaseAdmin
+        .from("user_files")
+        .select("id, user_id")
+        .eq("id", fileId)
+        .maybeSingle();
+      if (lookupError) throw lookupError;
+
+      // A successful insert may have returned a network error to the client.
+      // Preserve the object whenever its metadata row already exists.
+      if (existing) {
+        if (existing.user_id !== user.id) {
+          return json({ error: "This file does not belong to your account." }, 404);
+        }
+        return json({ preserved: true });
+      }
+
+      const orphanPath = `${user.id}/${fileId}`;
+      const { error: cleanupError } = await ctx.supabaseAdmin.storage
+        .from("user-files")
+        .remove([orphanPath]);
+      const cleanupErrorName = String((cleanupError as any)?.error || "");
+      const cleanupStatusCode = String((cleanupError as any)?.statusCode || "");
+      const objectAlreadyMissing = Boolean(
+        cleanupError
+        && (cleanupErrorName === "NotFound" || cleanupStatusCode === "404"),
+      );
+      if (cleanupError && !objectAlreadyMissing) {
+        console.error("Failed upload cleanup failed:", cleanupError.message);
+        return json({ error: "The uploaded object could not be cleaned up." }, 502);
+      }
+      return json({ cleaned: true });
+    }
+
     const { data: file, error: fileError } = await ctx.supabaseAdmin
       .from("user_files")
       .select("id, user_id, storage_path")
