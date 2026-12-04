@@ -36,7 +36,7 @@ The current bucket limit is **50 MB per file**. Cloud uploads larger than this a
 
 Use the Share action on a cloud file to create a private share link. Anyone with the link can download that one file without signing in. Links do not expire automatically, but the owner can revoke them from the Share dialog.
 
-Shared files are resolved by the `get-shared-file` Edge Function. The function validates the link against the private `file_shares` table and issues a short-lived signed URL for the private Storage object. A signed URL that was already issued can remain usable for up to one hour after its share link is revoked; new visits to a revoked link are denied. Local-only files must be imported into Cloud before they can be shared.
+Shared files are resolved by the `get-shared-file` Edge Function. The function validates the link against the private `file_shares` table and checks file-level and account-level moderation restrictions. Downloads are proxied through the function rather than exposing a long-lived Storage signed URL, so each download request is checked again before the private object is returned. A signed URL issued by an older version may remain usable until its original one-hour expiry. Local-only files must be imported into Cloud before they can be shared.
 
 ### Authentication redirect setup
 
@@ -82,7 +82,7 @@ where user_id = (
 );
 ```
 
-Moderators see a review icon in the app after signing in. They can dismiss a report or block the reported file from sharing. Blocking removes all existing share links for that file and prevents new share links from resolving; it does not delete the owner's cloud file. A signed download URL that was issued before the block may remain usable until its one-hour expiry.
+Moderators see a review icon in the app after signing in. They can dismiss a report or block the reported file from sharing. Blocking removes all existing share links for that file, prevents new links from being created through RLS, and prevents new downloads through the shared-file resolver. The owner's original cloud file is retained. The app refreshes block status when it regains focus and periodically while open, but the database rejects new link creation immediately even if the interface has not refreshed yet.
 
 **Repeat-offender account moderation**
 
@@ -93,11 +93,11 @@ Available account actions:
 - **Warning:** records a confirmed violation without restricting the account.
 - **Sharing suspension:** suspends sharing for 24 hours, 7 days, or 30 days. All existing share links are revoked, and database policies prevent direct API calls from creating new links during the suspension.
 - **Permanent sharing ban:** permanently prevents new shares and revokes existing links. Uploading and using the owner's private files remains available.
-- **Account suspension:** blocks sign-in for 24 hours, 7 days, or 30 days, and RLS/Storage policies also block existing sessions from accessing cloud files. Existing share links are revoked and shared-file resolution checks the suspension status.
-- **Permanent account suspension:** applies the account ban and blocks cloud data access until a moderator lifts the restriction.
+- **Account suspension:** suspends cloud access for 24 hours, 7 days, or 30 days. Users can still sign in to see the notice and reason, but RLS/Storage policies block cloud-file access. Existing share links are revoked and shared-file downloads re-check the suspension status.
+- **Permanent account suspension:** permanently blocks cloud data access until a moderator lifts the restriction. Sign-in remains available so the user can see the notice and contact the app owner.
 - **Lift all restrictions:** removes account-level sharing or account restrictions. It does not automatically restore old share links; the user must create new ones.
 
-A suspension expires automatically. A moderator can also lift restrictions early. The account history is retained until the Auth user is deleted; deleting the user cascades to their moderation history. A full account suspension does not delete the owner's stored files. It prevents access while the restriction is active. Signed download URLs issued before a restriction can remain usable until their one-hour expiry.
+A suspension expires automatically. A moderator can also lift restrictions early. The account history is retained until the Auth user is deleted; deleting the user cascades to their moderation history. A full account suspension does not delete the owner's stored files. It prevents access while the restriction is active. New shared downloads are checked on every request; older signed URLs issued before this enforcement update may remain usable until their original one-hour expiry.
 
 The current moderation status is stored in `user_moderation_status`. Users can read only their own status; the browser cannot edit it. The audit table has no browser-role grants and is accessed only by the server-side moderation function. RLS and Storage policies enforce restrictions independently of the interface, so hiding or bypassing a button does not bypass a sanction.
 
