@@ -306,10 +306,11 @@ function activeModerationRestrictions(status, now = Date.now()) {
 }
 
 function moderationEndLabel(status) {
-  if (status?.account_suspended_until) {
+  const now = Date.now();
+  if (status?.account_suspended_until && new Date(status.account_suspended_until).getTime() > now) {
     return `until ${formatDate(new Date(status.account_suspended_until).getTime())}`;
   }
-  if (status?.sharing_suspended_until) {
+  if (status?.sharing_suspended_until && new Date(status.sharing_suspended_until).getTime() > now) {
     return `until ${formatDate(new Date(status.sharing_suspended_until).getTime())}`;
   }
   return 'until a moderator lifts the restriction';
@@ -751,6 +752,27 @@ function App() {
     return info;
   };
 
+  const getFriendlyCloudError = async (error, file, operation) => {
+    let info = myModerationInfo;
+    const policyDenied = error?.code === '42501'
+      || /row.level security|permission denied|not allowed by policy/i.test(error?.message || '');
+    if (policyDenied && cloudUser) {
+      try {
+        info = await refreshMyModerationInfo();
+      } catch {
+        // Keep the last known moderation notice and show a generic policy explanation.
+      }
+    }
+    const currentFile = file && info?.blockedFiles
+      ? {
+          ...file,
+          sharingBlocked: info.blockedFiles.some((entry) => entry.fileId === file.id),
+          sharingBlockReason: info.blockedFiles.find((entry) => entry.fileId === file.id)?.reason || '',
+        }
+      : file;
+    return moderationErrorMessage(error, info?.status, currentFile, operation);
+  };
+
   const handleStorageModeChange = (nextMode) => {
     if (!nextMode) return;
     if (nextMode === 'cloud' && !cloudUser) {
@@ -1176,6 +1198,22 @@ function App() {
   const handleCloudUploads = async (items) => {
     if (!cloudUser || items.length === 0) return;
 
+    try {
+      const info = await refreshMyModerationInfo();
+      if (activeModerationRestrictions(info.status).accountRestricted) {
+        showMessage(moderationErrorMessage(
+          { code: '42501', message: 'Row-level security policy denied the request.' },
+          info.status,
+          null,
+          'upload files',
+        ), 'error');
+        return;
+      }
+    } catch (error) {
+      showMessage(error.message || 'Could not check your account restrictions. Please try again.', 'error');
+      return;
+    }
+
     setSaving(true);
     const uploaded = [];
     const failures = [];
@@ -1184,7 +1222,7 @@ function App() {
       try {
         uploaded.push(await uploadCloudFile(item, cloudUser.id));
       } catch (error) {
-        failures.push(`${item.name || 'File'}: ${moderationErrorMessage(error, myModerationInfo?.status, null, 'upload this file') || 'Upload failed'}`);
+        failures.push(`${item.name || 'File'}: ${await getFriendlyCloudError(error, null, 'upload this file') || 'Upload failed'}`);
       }
     }
 
@@ -1276,7 +1314,9 @@ function App() {
         setPreviewUrl(URL.createObjectURL(blob));
       }
     } catch (error) {
-      setPreviewError(error.message || 'This file could not be previewed.');
+      setPreviewError(file.isCloud
+        ? await getFriendlyCloudError(error, file, 'preview this file')
+        : (error.message || 'This file could not be previewed.'));
     } finally {
       setPreviewLoading(false);
     }
@@ -1332,7 +1372,10 @@ function App() {
       setFileToRename(null);
       showMessage('File renamed');
     } catch (error) {
-      showMessage(error.message || 'Could not rename this file.', 'error');
+      const message = fileToRename.isCloud
+        ? await getFriendlyCloudError(error, fileToRename, 'rename this file')
+        : (error.message || 'Could not rename this file.');
+      showMessage(message, 'error');
     } finally {
       setRenamingFile(false);
     }
@@ -1352,7 +1395,10 @@ function App() {
       setSelectedFile(null);
       showMessage('File deleted');
     } catch (error) {
-      showMessage(error.message || 'Could not delete this file.', 'error');
+      const message = selectedFile.isCloud
+        ? await getFriendlyCloudError(error, selectedFile, 'delete this file')
+        : (error.message || 'Could not delete this file.');
+      showMessage(message, 'error');
     } finally {
       setDeleting(false);
     }
@@ -1391,7 +1437,10 @@ function App() {
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
-      showMessage(error.message || 'Could not download this file.', 'error');
+      const message = file.isCloud
+        ? await getFriendlyCloudError(error, file, 'download this file')
+        : (error.message || 'Could not download this file.');
+      showMessage(message, 'error');
     }
   };
 
