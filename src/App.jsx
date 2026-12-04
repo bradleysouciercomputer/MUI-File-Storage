@@ -441,6 +441,7 @@ function isPreviewableFile(file) {
 
 function App() {
   const inputRef = useRef(null);
+  const previewRequestRef = useRef(0);
   const isMobile = useMediaQuery('(max-width:600px)');
   const [mode, setMode] = useState(() => {
     try {
@@ -1468,10 +1469,17 @@ function App() {
     };
   }, [previewUrl]);
 
+  useEffect(() => {
+    return () => {
+      previewRequestRef.current += 1;
+    };
+  }, []);
+
   const handlePreview = async (file) => {
     const previewType = getFilePreviewType(file);
     if (!previewType) return;
 
+    const requestId = ++previewRequestRef.current;
     setPreviewFile(file);
     setPreviewText('');
     setPreviewError('');
@@ -1482,19 +1490,25 @@ function App() {
       const blob = file.isModerationPreview
         ? await downloadModerationCloudFile(file.id)
         : file.isCloud ? await downloadCloudFile(file) : file.blob;
+      if (requestId !== previewRequestRef.current) return;
+
       if (previewType === 'text') {
-        setPreviewText(await blob.text());
+        const content = await blob.text();
+        if (requestId !== previewRequestRef.current) return;
+        setPreviewText(content);
       } else {
         setPreviewUrl(URL.createObjectURL(blob));
       }
     } catch (error) {
-      setPreviewError(file.isModerationPreview
+      if (requestId !== previewRequestRef.current) return;
+      const message = file.isModerationPreview
         ? (error.message || 'This reported file could not be previewed.')
         : file.isCloud
           ? await getFriendlyCloudError(error, file, 'preview this file')
-          : (error.message || 'This file could not be previewed.'));
+          : (error.message || 'This file could not be previewed.');
+      if (requestId === previewRequestRef.current) setPreviewError(message);
     } finally {
-      setPreviewLoading(false);
+      if (requestId === previewRequestRef.current) setPreviewLoading(false);
     }
   };
 
@@ -1529,10 +1543,12 @@ function App() {
   };
 
   const closePreview = () => {
+    previewRequestRef.current += 1;
     setPreviewFile(null);
     setPreviewText('');
     setPreviewError('');
     setPreviewUrl('');
+    setPreviewLoading(false);
   };
 
   const openRenameDialog = (file) => {
