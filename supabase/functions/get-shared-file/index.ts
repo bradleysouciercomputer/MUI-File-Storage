@@ -46,6 +46,21 @@ Deno.serve(
         return jsonResponse({ error: "This share link is invalid or has been revoked." }, 404);
       }
 
+      const { data: blockedFile, error: blockError } = await ctx.supabaseAdmin
+        .from("file_sharing_blocks")
+        .select("file_id")
+        .eq("file_id", share.file_id)
+        .maybeSingle();
+
+      if (blockError) {
+        console.error("File sharing restriction lookup failed:", blockError.message);
+        return jsonResponse({ error: "Could not verify access to this shared file." }, 500);
+      }
+
+      if (blockedFile) {
+        return jsonResponse({ error: "This file has been blocked from sharing by a moderator." }, 410);
+      }
+
       const { data: file, error: fileError } = await ctx.supabaseAdmin
         .from("user_files")
         .select("id, user_id, name, size, mime_type, storage_path")
