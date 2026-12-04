@@ -189,7 +189,7 @@ create index if not exists file_sharing_blocks_owner_idx
 
 -- Add cascades to file-owned moderation metadata. These checks also make this
 -- setup script safe to run against a project created with the earlier schema.
-do $
+do $$
 begin
   if not exists (
     select 1 from pg_constraint
@@ -211,7 +211,7 @@ begin
       foreign key (file_id) references public.user_files (id) on delete cascade;
   end if;
 end
-$;
+$$;
 
 comment on constraint file_reports_file_id_fkey on public.file_reports
   is 'Delete a report with its parent file; reports survive individual share-link revocation.';
@@ -537,3 +537,4 @@ comment on table public.moderation_audit_log is
 -- together and a retry can safely finish an interrupted cleanup.
 revoke update, delete on table public.user_files from authenticated;
 grant update (name, updated_at) on table public.user_files to authenticated;
+grant delete on table public.user_files to service_role;
