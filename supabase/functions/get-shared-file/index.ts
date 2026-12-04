@@ -1,6 +1,18 @@
 import { withSupabase } from "npm:@supabase/server";
 import { corsHeaders } from "npm:@supabase/supabase-js@2.120.0/cors";
 
+function safeContentType(value: unknown) {
+  if (typeof value !== "string") return "application/octet-stream";
+  const candidate = value.trim();
+  const parts = candidate.split("/");
+  return candidate.length <= 255
+    && parts.length === 2
+    && /^[a-z0-9.+-]+$/i.test(parts[0])
+    && /^[a-z0-9.+-]+$/i.test(parts[1])
+    ? candidate
+    : "application/octet-stream";
+}
+
 function jsonResponse(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -108,7 +120,7 @@ Deno.serve(withSupabase({ auth: "none" }, async (request: Request, ctx) => {
       status: 200,
       headers: {
         ...corsHeaders,
-        "Content-Type": file.mime_type || "application/octet-stream",
+        "Content-Type": safeContentType(file.mime_type),
         "Content-Disposition": `attachment; filename="${safeName}"; filename*=UTF-8''${encodedName}`,
         "Content-Length": String(blob.size),
         "Cache-Control": "no-store, private",
