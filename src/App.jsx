@@ -2186,6 +2186,39 @@ function App() {
               <Typography variant="body2" color="text.secondary">
                 Your files are stored in your private cloud account and are available when you sign in on another device.
               </Typography>
+              {accountSuspended && (
+                <Alert severity="error">
+                  Cloud access is suspended {moderationEndLabel(myModerationInfo?.status)}. Your files have not been deleted. Reason: {myModerationInfo?.status?.status_reason || 'No reason was provided.'}
+                </Alert>
+              )}
+              {!accountSuspended && sharingSuspended && (
+                <Alert severity="warning">
+                  File sharing is disabled {moderationEndLabel(myModerationInfo?.status)}. Your private cloud files remain available. Reason: {myModerationInfo?.status?.status_reason || 'No reason was provided.'}
+                </Alert>
+              )}
+              <Divider />
+              <Typography variant="subtitle2">Moderation history</Typography>
+              {myModerationInfo?.actions?.length ? (
+                <Stack spacing={1}>
+                  {myModerationInfo.actions.slice(0, 10).map((entry) => (
+                    <Box key={entry.id} sx={{ pb: 1, borderBottom: 1, borderColor: 'divider' }}>
+                      <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                        {moderationActionLabel(entry.action_type, entry.duration)}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        {formatDate(new Date(entry.created_at).getTime())}
+                      </Typography>
+                      <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                        {entry.reason}
+                      </Typography>
+                    </Box>
+                  ))}
+                </Stack>
+              ) : (
+                <Typography variant="body2" color="text.secondary">
+                  No moderation actions have been recorded for this account.
+                </Typography>
+              )}
             </Stack>
           ) : (
             <Stack spacing={2} sx={{ pt: 1 }}>
