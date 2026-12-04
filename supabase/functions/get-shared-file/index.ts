@@ -61,6 +61,32 @@ Deno.serve(
         return jsonResponse({ error: "This file has been blocked from sharing by a moderator." }, 410);
       }
 
+      const { data: accountStatus, error: statusError } = await ctx.supabaseAdmin
+        .from("user_moderation_status")
+        .select("sharing_suspended_until, sharing_banned_at, account_suspended_until, account_banned_at")
+        .eq("user_id", share.owner_id)
+        .maybeSingle();
+
+      if (statusError) {
+        console.error("Account restriction lookup failed:", statusError.message);
+        return jsonResponse({ error: "Could not verify access to this shared file." }, 500);
+      }
+
+      const now = Date.now();
+      if (
+        accountStatus?.account_banned_at
+        || (accountStatus?.account_suspended_until && new Date(accountStatus.account_suspended_until).getTime() > now)
+      ) {
+        return jsonResponse({ error: "This account is currently suspended." }, 410);
+      }
+
+      if (
+        accountStatus?.sharing_banned_at
+        || (accountStatus?.sharing_suspended_until && new Date(accountStatus.sharing_suspended_until).getTime() > now)
+      ) {
+        return jsonResponse({ error: "This account is currently restricted from sharing files." }, 410);
+      }
+
       const { data: file, error: fileError } = await ctx.supabaseAdmin
         .from("user_files")
         .select("id, user_id, name, size, mime_type, storage_path")
