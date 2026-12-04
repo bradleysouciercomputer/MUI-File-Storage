@@ -17,6 +17,7 @@ A simple file storage app built with the official [MUI Material UI](https://mui.
 - Let recipients download shared files without creating an account
 - Report inappropriate shared files without signing in
 - Give moderators a private report queue and tools to block sharing of reported files
+- Track confirmed account violations, moderation history, warnings, and escalating sharing/account restrictions
 - Light and dark themes
 
 ## Local storage
