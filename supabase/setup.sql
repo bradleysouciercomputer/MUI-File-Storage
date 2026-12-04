@@ -499,3 +499,28 @@ create policy "Users can create shares for their own files"
 
 comment on policy "Users can create shares for their own files" on public.file_shares
   is 'Only file owners can create links, and blocked files or restricted accounts cannot create new links even through direct API calls.';
+
+ 
+-- Private moderator audit trail. User-facing moderation history can be cleared,
+-- while a separate restricted log records that an administrative action occurred.
+create table if not exists public.moderation_audit_log (
+  id uuid primary key default gen_random_uuid(),
+  moderator_id uuid references auth.users(id) on delete set null,
+  target_user_id uuid references auth.users(id) on delete set null,
+  target_file_id uuid,
+  action text not null,
+  details jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists moderation_audit_log_target_user_created_idx
+  on public.moderation_audit_log (target_user_id, created_at desc);
+
+create index if not exists moderation_audit_log_moderator_created_idx
+  on public.moderation_audit_log (moderator_id, created_at desc);
+
+alter table public.moderation_audit_log enable row level security;
+revoke all privileges on table public.moderation_audit_log from public, anon, authenticated;
+grant all privileges on table public.moderation_audit_log to service_role;
+comment on table public.moderation_audit_log is
+  'Private moderator audit trail for administrative actions that are not represented by user-facing moderation sanctions.';
