@@ -227,6 +227,53 @@ export async function listModerationReports() {
   return Array.isArray(result.reports) ? result.reports : [];
 }
 
+export async function listModerationBlockedFiles() {
+  const result = await invokeModeration({ action: 'list-blocked-files' });
+  return Array.isArray(result.blockedFiles) ? result.blockedFiles : [];
+}
+
+export async function searchModerationUsers(query) {
+  const result = await invokeModeration({ action: 'search-users', query });
+  return Array.isArray(result.users) ? result.users : [];
+}
+
+export async function unblockModerationFile(fileId) {
+  return invokeModeration({ action: 'unblock-file', fileId });
+}
+
+export async function clearModerationHistory(userId) {
+  return invokeModeration({ action: 'clear-user-history', userId });
+}
+
+export async function downloadModerationCloudFile(fileId) {
+  const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError) throw sessionError;
+  if (!session?.access_token) throw new Error('Sign in again to review reported files.');
+
+  const response = await fetch(`${SUPABASE_URL}/functions/v1/moderation-file`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify({ fileId }),
+  });
+
+  if (!response.ok) {
+    let message = 'This reported file could not be retrieved.';
+    try {
+      const result = await response.json();
+      if (result?.error) message = result.error;
+    } catch {
+      // Keep the user-facing fallback when the response isn't JSON.
+    }
+    throw new Error(message);
+  }
+
+  return response.blob();
+}
+
 export async function reviewModerationReport(reportId, decision) {
   return invokeModeration({ action: 'review-report', reportId, decision });
 }
