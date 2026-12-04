@@ -783,17 +783,24 @@ function App() {
         reason: accountModerationReason.trim(),
         reportId: moderatingReport.id,
       });
-      const refreshedReports = await listModerationReports();
-      setModerationReports(refreshedReports);
+      // The action is already committed by the server. Close the form before
+      // refreshing so a temporary refresh error cannot make the moderator
+      // accidentally submit the same sanction a second time.
       setModeratingReport(null);
+      let refreshMessage = '';
+      try {
+        setModerationReports(await listModerationReports());
+      } catch {
+        refreshMessage = ' The report list could not refresh; use Refresh to reload it.';
+      }
 
       if (accountModerationAction === 'warning') {
-        showMessage('Warning recorded in the account history');
+        showMessage(`Warning recorded in the account history.${refreshMessage}`);
       } else if (accountModerationAction === 'restriction_lifted') {
-        showMessage('Account restrictions lifted');
+        showMessage(`Account restrictions lifted.${refreshMessage}`);
       } else {
         const count = Number(result?.revokedShareCount) || 0;
-        showMessage(`${moderationActionLabel(accountModerationAction, accountModerationDuration)} applied. ${count} existing share link(s) revoked.`);
+        showMessage(`${moderationActionLabel(accountModerationAction, accountModerationDuration)} applied. ${count} existing share link(s) revoked.${refreshMessage}`);
       }
     } catch (error) {
       setAccountModerationError(error.message || 'Could not apply this account action.');
