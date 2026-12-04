@@ -270,6 +270,23 @@ function moderationStatusLabel(status) {
   return 'No active restrictions';
 }
 
+function moderationHistoryNoticeLabel(entry) {
+  if (!entry) return '';
+  if (entry.action_type === 'warning') return 'Moderator warning';
+  if (entry.action_type === 'restriction_lifted') return 'Your account restrictions were lifted';
+  const labels = {
+    sharing_suspension: 'Your previous file-sharing suspension',
+    account_suspension: 'Your previous account suspension',
+    sharing_ban: 'A permanent file-sharing ban was recorded',
+    account_ban: 'A permanent account suspension was recorded',
+  };
+  const label = labels[entry.action_type] || moderationActionLabel(entry.action_type, entry.duration);
+  if (entry.ends_at && new Date(entry.ends_at).getTime() <= Date.now()) {
+    return `${label} ended`;
+  }
+  return `Previous moderation action: ${label}`;
+}
+
 function suggestedModerationLabel(suggestion) {
   const labels = {
     warning: 'Warning',
@@ -1707,9 +1724,12 @@ function App() {
             severity={myModerationInfo.actions[0].action_type === 'warning' ? 'warning' : 'info'}
             sx={{ mb: 2 }}
           >
-            <strong>{moderationActionLabel(myModerationInfo.actions[0].action_type, myModerationInfo.actions[0].duration)}.</strong>
+            <strong>{moderationHistoryNoticeLabel(myModerationInfo.actions[0])}.</strong>
             {' '}{myModerationInfo.actions[0].reason}
-            {' '}(Recorded {formatDate(new Date(myModerationInfo.actions[0].created_at).getTime())}.)
+            {myModerationInfo.actions[0].ends_at
+              && new Date(myModerationInfo.actions[0].ends_at).getTime() <= Date.now()
+              ? ` (Ended ${formatDate(new Date(myModerationInfo.actions[0].ends_at).getTime())}.)`
+              : ` (Recorded ${formatDate(new Date(myModerationInfo.actions[0].created_at).getTime())}.)`}
           </Alert>
         )}
 
