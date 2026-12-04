@@ -83,6 +83,12 @@ where user_id = (
 
 Moderators see a review icon in the app after signing in. They can dismiss a report or block the reported file from sharing. Blocking removes all existing share links for that file and prevents new share links from resolving; it does not delete the owner's cloud file. A signed download URL that was issued before the block may remain usable until its one-hour expiry.
 
+### File deletion and related records
+
+Deleting a cloud file removes its Storage object and its `user_files` metadata record. The database automatically cascades that deletion to every matching `file_shares`, `file_reports`, and `file_sharing_blocks` row. A report is not deleted just because one individual share link is revoked; it is retained until its parent file is deleted. Moderator assignments are tied to user accounts, not files, and are removed only when the corresponding Auth user is deleted.
+
+The Storage object itself is removed through the Supabase Storage API; its internal `storage.objects` metadata is managed by Supabase and is not directly deleted by SQL.
+
 
 ## Run locally
 
