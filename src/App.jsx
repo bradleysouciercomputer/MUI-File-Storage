@@ -53,7 +53,6 @@ import {
   revokeCloudFileShare,
   submitCloudFileReport,
   checkModerationAccess,
-  listBlockedCloudFileIds,
   getMyModerationInfo,
   listModerationReports,
   reviewModerationReport,
@@ -1404,7 +1403,7 @@ function App() {
                 </Box>
                 <Button
                   component="a"
-                  href={sharedResource.signedUrl}
+                  href={sharedResource.downloadUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   variant="contained"
@@ -1588,7 +1587,7 @@ function App() {
             size={isMobile ? 'small' : 'medium'}
             startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <AddIcon />}
             onClick={() => inputRef.current?.click()}
-            disabled={saving || loading || Boolean(storageError)}
+            disabled={saving || loading || Boolean(storageError) || (storageMode === 'cloud' && accountSuspended)}
             sx={{ flexShrink: 0, px: { xs: 1.25, sm: 2 } }}
           >
             Add files
@@ -1614,6 +1613,34 @@ function App() {
             : 'Files are stored in this browser.'}
         </Typography>
 
+        {cloudUser && moderationInfoError && (
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            We could not refresh your moderation notices. Server-side restrictions still apply; refresh the page to retry.
+          </Alert>
+        )}
+        {cloudUser && accountSuspended && (
+          <Alert severity="error" sx={{ mb: 2 }}>
+            <strong>{myModerationInfo?.status?.account_banned_at ? 'Your cloud account is permanently suspended.' : 'Your cloud account is suspended.'}</strong>
+            {' '}Your files are being kept safely, but cloud file access is unavailable {moderationEndLabel(myModerationInfo?.status)}. You can still sign in to read this notice. Reason: {myModerationInfo?.status?.status_reason || 'No reason was provided.'}
+          </Alert>
+        )}
+        {cloudUser && !accountSuspended && sharingSuspended && (
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            <strong>{myModerationInfo?.status?.sharing_banned_at ? 'File sharing is permanently disabled for your account.' : 'Your file-sharing privileges are suspended.'}</strong>
+            {' '}You can still upload, download, rename, and delete your private cloud files, but you cannot create share links {moderationEndLabel(myModerationInfo?.status)}. Existing share links have been revoked. Reason: {myModerationInfo?.status?.status_reason || 'No reason was provided.'}
+          </Alert>
+        )}
+        {cloudUser && !accountSuspended && !sharingSuspended && myModerationInfo?.actions?.[0] && (
+          <Alert
+            severity={myModerationInfo.actions[0].action_type === 'warning' ? 'warning' : 'info'}
+            sx={{ mb: 2 }}
+          >
+            <strong>{moderationActionLabel(myModerationInfo.actions[0].action_type, myModerationInfo.actions[0].duration)}.</strong>
+            {' '}{myModerationInfo.actions[0].reason}
+            {' '}(Recorded {formatDate(new Date(myModerationInfo.actions[0].created_at).getTime())}.)
+          </Alert>
+        )}
+
         <Stack
           direction={{ xs: 'column', sm: 'row' }}
           spacing={1.5}
@@ -1637,7 +1664,7 @@ function App() {
                   size="small"
                   startIcon={<CloudUploadOutlinedIcon />}
                   onClick={handleImportLocalFiles}
-                  disabled={saving || loading}
+                  disabled={saving || loading || accountSuspended}
                 >
                   Import local files
                 </Button>
@@ -1646,7 +1673,11 @@ function App() {
           )}
         </Stack>
 
-        {storageError ? (
+        {accountSuspended && storageMode === 'cloud' ? (
+          <Alert severity="info">
+            Your cloud files are temporarily unavailable while this account suspension is active. No files have been deleted.
+          </Alert>
+        ) : storageError ? (
           <Alert severity="error">{storageError}</Alert>
         ) : loading ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', py: 5 }}>
@@ -1681,7 +1712,7 @@ function App() {
                       <ListItemText
                         sx={{ minWidth: 0 }}
                         primary={file.name}
-                        secondary={`${fileType(file.name, file.type)} · ${formatBytes(file.size)} · ${formatDate(file.addedAt)}`}
+                        secondary={`${fileType(file.name, file.type)} · ${formatBytes(file.size)} · ${formatDate(file.addedAt)}${file.sharingBlocked ? ` · Sharing blocked by a moderator${file.sharingBlockReason ? ` — ${file.sharingBlockReason}` : ''}` : ''}`}
                         slotProps={{
                           primary: { noWrap: true },
                           secondary: { sx: { overflowWrap: 'anywhere' } },
@@ -1707,12 +1738,15 @@ function App() {
                           <EditIcon />
                         </IconButton>
                       </Tooltip>
-                      <Tooltip title={file.sharingBlocked ? 'Sharing disabled by moderators' : file.isCloud ? 'Share' : 'Import to Cloud to share'}>
+                      <Tooltip title={file.sharingBlocked
+                        ? `Sharing disabled by moderators${file.sharingBlockReason ? `: ${file.sharingBlockReason}` : ''}`
+                        : sharingSuspended ? 'Your account is currently restricted from sharing'
+                          : file.isCloud ? 'Share' : 'Import to Cloud to share'}>
                         <span>
                           <IconButton
                             aria-label={file.isCloud ? `Share ${file.name}` : `Import ${file.name} to Cloud to share`}
                             onClick={() => openShareDialog(file)}
-                            disabled={!file.isCloud || file.sharingBlocked}
+                            disabled={!file.isCloud || file.sharingBlocked || sharingSuspended || accountSuspended}
                           >
                             <ShareOutlinedIcon />
                           </IconButton>
@@ -1758,7 +1792,12 @@ function App() {
           </DialogContentText>
           {fileToShare?.sharingBlocked && (
             <Alert severity="warning" sx={{ mt: 2 }}>
-              Sharing for this file has been disabled by a moderator.
+              A moderator has blocked this file from sharing. {fileToShare.sharingBlockReason || 'The owner cannot create replacement share links for this file.'}
+            </Alert>
+          )}
+          {!fileToShare?.sharingBlocked && sharingSuspended && (
+            <Alert severity="warning" sx={{ mt: 2 }}>
+              Your account is currently restricted from sharing {moderationEndLabel(myModerationInfo?.status)}. Reason: {myModerationInfo?.status?.status_reason || 'No reason was provided.'}
             </Alert>
           )}
           {shareError && <Alert severity="error" sx={{ mt: 2 }}>{shareError}</Alert>}
@@ -1811,7 +1850,7 @@ function App() {
           <Button
             variant="contained"
             onClick={handleCreateShare}
-            disabled={shareLoading || shareCreating || !fileToShare?.isCloud || fileToShare?.sharingBlocked}
+            disabled={shareLoading || shareCreating || !fileToShare?.isCloud || fileToShare?.sharingBlocked || sharingSuspended || accountSuspended}
           >
             {shareCreating ? 'Creating…' : 'Create link'}
           </Button>
